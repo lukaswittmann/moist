@@ -122,8 +122,8 @@ contains
          authors="Wittmann, L.", &
          title="From Density to Boundary and Back: A Fully Differentiable, "// &
          "Self-Consistent Isodensity Cavity.", &
-         journal="ChemRxiv, 06 August 2026", &
-         doi="https://doi.org/10.26434/chemrxiv.15007095/v1")
+         journal="J. Chem. Theory Comput. 2026", &
+         doi="https://doi.org/10.1021/acs.jctc.6c01905")
 
       call moist_citations%add( &
          category="Cavities & Discretization", &
