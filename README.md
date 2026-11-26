@@ -235,8 +235,8 @@ together with the references for the cavities, models, and solvers you used. For
 For the isodensity cavity (ρ-DROP), please also cite
 
 - L. Wittmann, *From Density to Boundary and Back: A Fully Differentiable,
-  Self-Consistent Isodensity Cavity*, ChemRxiv 2026.
-  <https://doi.org/10.26434/chemrxiv.15007095/v1>
+  Self-Consistent Isodensity Cavity*, J. Chem. Theory Comput. 2026.
+  <https://doi.org/10.1021/acs.jctc.6c01905>
 
 At the end of a run, `moist` prints the citations for the cavities, models, and solvers it used; the full list is printed by
 
