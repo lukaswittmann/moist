@@ -265,14 +265,22 @@ contains
             where (self%charge_owner == i) sites%q = q_term
             deallocate (q_term)
             if (allocated(p_term)) then
-               if (any(shape(p_term) /= [3, self%nat])) then
-                  call fatal_error(error, "Tail dipoles of potential term '"//trim(term%name())// &
-                     & "' do not match the atoms of its side")
+               if (size(p_term, 2) /= self%nat .or. (size(p_term, 1) /= 3 .and. size(p_term, 1) /= 9)) then
+                  call fatal_error(error, "Tail multipoles of potential term '"//trim(term%name())// &
+                     & "' must be (3 or 9, natom) of its side")
                   return
                end if
-               if (.not. allocated(sites%p)) allocate (sites%p(3, self%nat), source=0.0_wp)
+               ! Rows: dipoles, then optional second moments; a side with both kinds of terms keeps 9 rows
+               if (.not. allocated(sites%p)) then
+                  allocate (sites%p(size(p_term, 1), self%nat), source=0.0_wp)
+               else if (size(sites%p, 1) < size(p_term, 1)) then
+                  call grow_rows(sites%p, size(p_term, 1))
+               end if
                do a = 1, self%nat
-                  if (self%charge_owner(a) == i) sites%p(:, a) = p_term(:, a)
+                  if (self%charge_owner(a) == i) then
+                     sites%p(:, a) = 0.0_wp
+                     sites%p(1:size(p_term, 1), a) = p_term(:, a)
+                  end if
                end do
                deallocate (p_term)
             end if
@@ -587,5 +595,20 @@ contains
       end do
       call fatal_error(error, "No charges for atoms: "//missing)
    end subroutine merge_charges
+
+   !> Widen a multipole array to more rows, keeping its entries and zero-filling the new rows
+   !>
+   !> @param[in,out] p     multipoles (rows, natom)
+   !> @param[in]     rows  new number of rows
+   subroutine grow_rows(p, rows)
+      !> Multipoles
+      real(wp), allocatable, intent(inout) :: p(:, :)
+      !> New number of rows
+      integer, intent(in) :: rows
+      real(wp), allocatable :: wide(:, :)
+      allocate (wide(rows, size(p, 2)), source=0.0_wp)
+      wide(1:size(p, 1), :) = p
+      call move_alloc(wide, p)
+   end subroutine grow_rows
 
 end submodule moz_potential_assembly

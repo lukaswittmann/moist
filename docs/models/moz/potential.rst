@@ -184,35 +184,44 @@ Atomic multipoles
 ^^^^^^^^^^^^^^^^^
 
 ``multipole_order`` selects the tail model: ``0`` fits charges as above; ``1`` (default) fits a charge and a point dipole
-:math:`\mathbf p_a` on every atom in the same weighted least-squares problem,
+:math:`\mathbf p_a` on every atom in the same weighted least-squares problem; ``2`` adds a traceless point quadrupole,
 
 .. math::
 
-   \phi_\mathrm{fit}(r) = \sum_a \left[\frac{q_a}{d} + \frac{\mathbf p_a\cdot\mathbf d}{d^3}\right],
+   \phi_\mathrm{fit}(r) = \sum_a \left[\frac{q_a}{d} + \frac{\mathbf p_a\cdot\mathbf d}{d^3}
+   + \frac{3}{2}\,\frac{\mathbf d\cdot\Theta_a\mathbf d}{d^5}\right],
    \qquad \mathbf d = r-R_a,\quad \sum_a q_a = Q.
 
-The charge and dipole blocks are each restrained relative to the trace of their own data block, with
+:math:`\Theta_a` is the traceless second moment, :math:`\tfrac12\Theta_a:\nabla\nabla(1/d)` its potential (the Buckingham
+quadrupole is :math:`\tfrac32\Theta_a`). It is fitted as five coefficients on an orthonormal basis of traceless symmetric
+matrices, so the restraint does not depend on the orientation of the molecule.
+The charge, dipole and quadrupole blocks are each restrained relative to the trace of their own data block, with
 ``multipole_restraint`` (default ``1e-7``; results are flat below about ``1e-6``) toward the reference charges and zero
-dipoles. The excess-charge penalty is not applied and charge bounds or thresholds are refused from order 1.
-The dipoles enter the Ng tail as the screened dipole term of a charge,
+multipoles. The excess-charge penalty is not applied and charge bounds or thresholds are refused from order 1.
+The multipoles enter the Ng tail as the screened Taylor terms of a charge,
 
 .. math::
 
-   \phi_\mathrm{lr} = \sum_a \left[q_a f(d) - g(d)\,\mathbf p_a\cdot\mathbf d\right],
-   \qquad g = f'/d,
+   \phi_\mathrm{lr} = \sum_a \left[q_a f(d) - g(d)\,\mathbf p_a\cdot\mathbf d
+   + \tfrac12\,h(d)\,\mathbf d\cdot\Theta_a\mathbf d\right],
+   \qquad g = f'/d,\ h = g'/d,
 
-with :math:`f = \mathrm{erf}(\alpha d)/d`, and as the effective charge :math:`q_a - i\,\mathbf k\cdot\mathbf p_a` in
-reciprocal space.
-The potential response, the nuclear gradient and the volume adjoints include the dipoles; the checkpoint stores them
+with :math:`f = \mathrm{erf}(\alpha d)/d`, and as the effective charge
+:math:`q_a - i\,\mathbf k\cdot\mathbf p_a - \tfrac12\,\mathbf k\cdot\Theta_a\mathbf k` in reciprocal space.
+The potential response, the nuclear gradient and the volume adjoints include the multipoles; the checkpoint stores them
 with the tail. The fitted values are not physical atomic properties: poorly determined combinations move between
-charges and dipoles without changing the potential.
-The fit matrix has 4 rows and columns per atom instead of one; for 300 atoms on 128³ points it builds in a few seconds
-and each refit takes a fraction of a second, small next to a 3D-RISM solve.
+charges, dipoles and quadrupoles without changing the potential.
+The fit matrix has 4 (order 1) or 9 (order 2) rows and columns per atom instead of one; for 300 atoms on 128³ points
+it builds in a few seconds (order 2 about three times longer than order 1) and each refit takes a fraction of a second,
+small next to a 3D-RISM solve.
 
 Atomic dipoles remove most of the box-size dependence of separated ion pairs, zwitterions and other large-multipole solutes.
-A box that is small for the solute still shifts the result, and the self-consistent density can hide part of that shift
-(NaCl 10 Å apart, 96³ to 128³ at 0.5 bohr: 0.5 kcal/mol self-consistent, 0.8 kcal/mol at a fixed density). Converge the
-box size: a box-size scan detects tail errors; changing ``alpha`` or translating the solute does not.
+Quadrupoles cut the fit error near the solute by a further factor of 2-3 but not next to the box faces, and make the fit
+about 300 times worse conditioned, so they are not the default.
+A box that is small for the solute still shifts the result with either tail, and with dipoles the self-consistent density
+can hide part of that shift (NaCl 10 Å apart, 96³ to 128³ at 0.5 bohr: 0.5 kcal/mol self-consistent, 0.8 kcal/mol at a
+fixed density). Converge the box size: a box-size scan detects tail errors; changing ``alpha`` or translating the solute
+does not.
 
 Lifecycle
 ---------

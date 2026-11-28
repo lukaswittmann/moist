@@ -143,8 +143,8 @@ OPLS-AA uses the structure's bond graph and requires
    outer_distance = 5.0       # bohr; shell ends this far beyond the radii
    switch_width = 1.0         # bohr; width of both smooth switches
    restraint_strength = 1e-4  # order 0 only; relative to the mean diagonal of the fit Hessian
-   multipole_order = 1        # 0 charges; 1 charges + atomic dipoles (default)
-   multipole_restraint = 1e-7 # per-block restraint for multipole_order = 1
+   multipole_order = 1        # 0 charges; 1 charges + atomic dipoles (default); 2 also atomic quadrupoles
+   multipole_restraint = 1e-7 # per-block restraint for multipole_order >= 1
 
 The fit samples a CHELPG-like shell on the RISM grid, so the grid must cover it.
 These replace the far-field settings ``exclusion_start``, ``exclusion_end``,

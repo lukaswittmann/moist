@@ -119,10 +119,12 @@ contains
          & new_unittest("file_version", check_file_version), &
          & new_unittest("tail_status", check_tail_status), &
          & new_unittest("tail_dipoles", check_tail_dipoles), &
+         & new_unittest("tail_quadrupoles", check_tail_quadrupoles), &
          & new_unittest("blowup_candidates", check_blowup_candidates), &
          & new_unittest("blowup_tail", check_blowup_tail), &
          & new_unittest("tail_values", check_tail_values), &
          & new_unittest("tail_values_dipoles", check_tail_values_dipoles), &
+         & new_unittest("tail_values_quadrupoles", check_tail_values_quadrupoles), &
          & new_unittest("blowup_layout", check_blowup_layout), &
          & new_unittest("layout_weights_size", check_layout_weights_size, should_fail=.true.), &
          & new_unittest("layout_kmodes_axes", check_layout_kmodes_axes, should_fail=.true.), &
@@ -596,19 +598,30 @@ contains
    subroutine check_tail_dipoles(error)
       !> Test error
       type(error_type), allocatable, intent(out) :: error
-      call tail_multipoles_case(error)
+      call tail_multipoles_case(error, 3)
    end subroutine check_tail_dipoles
 
-   !> A tail with atomic dipoles is known only with its dipoles and survives a file round trip
-   !>
-   !> - The Ng tail q f - g p.d rebuilt on the Cartesian points reproduces the potential: known
-   !> - The same potential with the charges alone: unknown
-   !> - Saved dipoles are read back unchanged
-   !>
-   !> @param[out] error  test failure
-   subroutine tail_multipoles_case(error)
+   !> The same with atomic dipoles and second moments (9 rows)
+   subroutine check_tail_quadrupoles(error)
       !> Test error
       type(error_type), allocatable, intent(out) :: error
+      call tail_multipoles_case(error, 9)
+   end subroutine check_tail_quadrupoles
+
+   !> A tail with atomic multipoles is known only with its multipoles and survives a file round trip
+   !>
+   !> - The Ng tail q f - g p.d [+ 1/2 (tr(Theta) g + h d.Theta.d)] rebuilt on the Cartesian points reproduces
+   !>   the potential: known
+   !> - The same potential with the charges alone, or with the dipoles alone: unknown
+   !> - Saved multipoles are read back unchanged
+   !>
+   !> @param[out] error  test failure
+   !> @param[in]  rows   3 (dipoles) or 9 (dipoles and second moments)
+   subroutine tail_multipoles_case(error, rows)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      !> Rows of the multipoles
+      integer, intent(in) :: rows
       type(moist_error), allocatable :: cleanup_error
       type(moist_error), allocatable :: err, warning
       type(memory_store_type) :: store
@@ -617,13 +630,13 @@ contains
       type(moz_checkpoint_state_type) :: state, loaded
       character(len=:), allocatable :: source
       logical :: found
-      real(wp), allocatable :: xyz(:, :), d(:, :), ur_lr(:, :), f(:), g(:), phi(:), p_u(:, :)
+      real(wp), allocatable :: xyz(:, :), d(:, :), ur_lr(:, :), f(:), g(:), h(:), phi(:), p_u(:, :)
       real(wp), parameter :: alpha = 0.8_wp, q_u(1) = [-1.0_wp], q_v(2) = [-0.8476_wp, 0.4238_wp]
-      !> Dipole of the solute atom, e bohr
-      real(wp), parameter :: m_u(3) = [0.3_wp, -0.2_wp, 0.5_wp]
-      integer :: v
+      !> Dipole, then second moment (xx, yy, zz, xy, xz, yz), traceful to exercise the trace term
+      real(wp), parameter :: m_u(9) = [0.3_wp, -0.2_wp, 0.5_wp, 0.4_wp, -0.1_wp, 0.2_wp, 0.15_wp, -0.25_wp, 0.05_wp]
+      integer :: v, i
 
-      p_u = reshape(m_u, [3, 1])
+      p_u = reshape(m_u(1:rows), [rows, 1])
       call synthetic_state(state)
       call new_memory_store(store, log)
       store%header = header_of(state)
@@ -631,9 +644,15 @@ contains
       store%header%solute_xyz = state%solute_xyz
       call store%header%grid%points(xyz)
       d = xyz - spread(state%solute_xyz(:, 1), 2, size(xyz, 2))
-      allocate (f(size(xyz, 2)), g(size(xyz, 2)), ur_lr(size(xyz, 2), 2))
-      call ng_real_tail(norm2(d, dim=1), alpha, f, g)
-      phi = q_u(1)*f - g*matmul(m_u, d)
+      allocate (f(size(xyz, 2)), g(size(xyz, 2)), h(size(xyz, 2)), ur_lr(size(xyz, 2), 2))
+      call ng_real_tail(norm2(d, dim=1), alpha, f, g, h)
+      phi = q_u(1)*f - g*matmul(m_u(1:3), d)
+      if (rows == 9) then
+         do i = 1, size(xyz, 2)
+            phi(i) = phi(i) + 0.5_wp*(g(i)*sum(m_u(4:6)) + h(i)*(sum(m_u(4:6)*d(:, i)**2) &
+               & + 2.0_wp*(m_u(7)*d(1, i)*d(2, i) + m_u(8)*d(1, i)*d(3, i) + m_u(9)*d(2, i)*d(3, i))))
+         end do
+      end if
       do v = 1, 2
          ur_lr(:, v) = q_v(v)*phi
       end do
@@ -647,6 +666,11 @@ contains
       call check(error, store%header%tail == tail_unknown .and. .not. allocated(store%header%solute_multipoles), &
          & more="multipole tail known from the charges alone")
       if (allocated(error)) return
+      if (rows == 9) then
+         call store%set_tail(ur_lr, alpha, q_u, q_v, p_u(1:3, :))
+         call check(error, store%header%tail == tail_unknown, more="quadrupole tail known from the dipoles alone")
+         if (allocated(error)) return
+      end if
 
       state%solute_multipoles = p_u
       call new_file_checkpoint(fstore, file_dipoles)
@@ -801,16 +825,22 @@ contains
       call tail_values_case(error, 3)
    end subroutine check_tail_values_dipoles
 
+   !> The same transfer with stored tail dipoles and second moments
+   subroutine check_tail_values_quadrupoles(error)
+      type(error_type), allocatable, intent(out) :: error
+      call tail_values_case(error, 9)
+   end subroutine check_tail_values_quadrupoles
+
    !> Tail transfer onto a shifted solute
    !>
    !> @param[out] error  test failure
-   !> @param[in]  rows   stored tail dipole rows: 0 (charges only) or 3 (dipoles)
+   !> @param[in]  rows   stored tail multipole rows: 0 (charges only), 3 (dipoles) or 9 (with second moments)
    subroutine tail_values_case(error, rows)
       type(error_type), allocatable, intent(out) :: error
       integer, intent(in) :: rows
-      !> Tail dipole of the solute atom, e bohr
-      real(wp), parameter :: p(3) = [0.2_wp, -0.1_wp, 0.15_wp]
-      real(wp), allocatable :: g(:)
+      !> Tail dipole and second moment (xx, yy, zz, xy, xz, yz) of the solute atom
+      real(wp), parameter :: p(9) = [0.2_wp, -0.1_wp, 0.15_wp, 0.12_wp, -0.05_wp, -0.07_wp, 0.03_wp, 0.06_wp, -0.04_wp]
+      real(wp), allocatable :: g(:), h(:)
       type(moist_context_type), target :: ctx
       type(moz_checkpoint_state_type) :: state, header
       real(wp), allocatable :: x(:, :), y(:, :), f(:), current_lr(:, :), guess(:, :), expected(:, :)
@@ -827,13 +857,13 @@ contains
       call state%grid%points(x)
       beta = 1.0_wp/(Boltzmann_constant/atomic_unit_of_energy*state%temperature)
       k = 2.0_wp*atan(1.0_wp)
-      allocate (f(size(x, 2)), g(size(x, 2)))
-      call ng_real_tail(norm2(x, dim=1), state%alpha, f, g)
+      allocate (f(size(x, 2)), g(size(x, 2)), h(size(x, 2)))
+      call ng_real_tail(norm2(x, dim=1), state%alpha, f, g, h)
       ! Tail field per unit solvent charge, with the multipole part when stored
       f = state%solute_charges(1)*f
       if (rows > 0) then
          state%solute_multipoles = reshape(p(1:rows), [rows, 1])
-         call add_multipoles(f, g, x)
+         call add_multipoles(f, g, h, x)
       end if
       deallocate (state%tr)
       allocate (state%tr(size(x, 2), 2))
@@ -844,9 +874,9 @@ contains
       shift = [0.12_wp, -0.08_wp, 0.05_wp]
       header%solute_xyz(:, 1) = shift
       y = x - spread(shift, 2, size(x, 2))
-      call ng_real_tail(norm2(y, dim=1), state%alpha, f, g)
+      call ng_real_tail(norm2(y, dim=1), state%alpha, f, g, h)
       f = state%solute_charges(1)*f
-      if (rows > 0) call add_multipoles(f, g, y)
+      if (rows > 0) call add_multipoles(f, g, h, y)
       allocate (current_lr(size(x, 2), 2), expected(size(x, 2), 2))
       do v = 1, 2
          current_lr(:, v) = state%solvent_charges(v)*f
@@ -861,11 +891,17 @@ contains
          & more="the interpolated short-range field contains a missing or interpolated Ng tail")
       call ctx%delete()
    contains
-      !> Add -g p.d at points d relative to the atom
-      subroutine add_multipoles(f, g, d)
+      !> Add -g p.d and, with 9 rows, 1/2 (tr(Theta) g + h d.Theta.d) at points d relative to the atom
+      subroutine add_multipoles(f, g, h, d)
          real(wp), intent(inout) :: f(:)
-         real(wp), intent(in) :: g(:), d(:, :)
-         f = f - g*matmul(p, d)
+         real(wp), intent(in) :: g(:), h(:), d(:, :)
+         integer :: i
+         f = f - g*matmul(p(1:3), d)
+         if (rows < 9) return
+         do i = 1, size(f)
+            f(i) = f(i) + 0.5_wp*(g(i)*sum(p(4:6)) + h(i)*(sum(p(4:6)*d(:, i)**2) &
+               & + 2.0_wp*(p(7)*d(1, i)*d(2, i) + p(8)*d(1, i)*d(3, i) + p(9)*d(2, i)*d(3, i))))
+         end do
       end subroutine add_multipoles
    end subroutine tail_values_case
 

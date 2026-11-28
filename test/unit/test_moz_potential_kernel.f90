@@ -88,10 +88,12 @@ contains
       type(unittest_type), allocatable, intent(out) :: testsuite(:)
       testsuite = [new_unittest("ng_tail_series", check_ng_tail_series), &
          & new_unittest("ng_tail_h", check_ng_tail_h), &
+         & new_unittest("ng_tail_j", check_ng_tail_j), &
          & new_unittest("table_1d_reference", check_table_1d_reference), &
          & new_unittest("table_3d_reference", check_table_3d_reference), &
          & new_unittest("table_3d_phase_convention", check_table_3d_phase_convention), &
          & new_unittest("table_3d_dipole_phase", check_table_3d_dipole_phase), &
+         & new_unittest("table_3d_quadrupole_phase", check_table_3d_quadrupole_phase), &
          & new_unittest("split_identity", check_split_identity), &
          & new_unittest("single_categories", check_single_categories), &
          & new_unittest("category_mismatch", check_category_mismatch), &
@@ -99,6 +101,7 @@ contains
          & new_unittest("adjoint_3d_fd", check_adjoint_3d_fd), &
          & new_unittest("adjoint_3d_moved_grid_fd", check_adjoint_3d_moved_grid_fd), &
          & new_unittest("table_3d_dipole_tail_fd", check_table_3d_dipole_tail_fd), &
+         & new_unittest("table_3d_quadrupole_tail_fd", check_table_3d_quadrupole_tail_fd), &
          & new_unittest("custom_field_adjoint_fd", check_custom_field_adjoint_fd), &
          & new_unittest("adjoint_1d_fd", check_adjoint_1d_fd), &
          & new_unittest("adjoint_1d_field_fd", check_adjoint_1d_field_fd), &
@@ -430,6 +433,69 @@ contains
       end function h_reference
    end subroutine check_ng_tail_h
 
+   !> Check the Ng factor j = h'/r of the tail-quadrupole gradient
+   !>
+   !> - Reference: power series below alpha r = 1, closed form above
+   !> - r = 0 limit -16 alpha**7/(7 sqrt(pi)); both sides of the Boys Taylor switch (alpha r)**2 = 0.5
+   !> - Far limit -15/r**7; f, g and h unchanged when j is requested
+   subroutine check_ng_tail_j(error)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      !> alpha r around the Boys switches and far out
+      real(wp), parameter :: xs(9) = [0.0_wp, 0.05_wp, 0.2_wp, 0.7071067_wp, 0.7071068_wp, 1.3_wp, 3.0_wp, &
+         & 6.0_wp, 9.0_wp]
+      real(wp), parameter :: alphas(2) = [1.0_wp, 0.7_wp]
+      real(wp) :: r, f, g, h, j, f0, g0, h0, ref, below, above
+      character(len=64) :: label
+      integer :: i, k
+      do k = 1, size(alphas)
+         do i = 1, size(xs)
+            r = xs(i)/alphas(k)
+            call ng_real_tail(r, alphas(k), f, g, h, j)
+            call ng_real_tail(r, alphas(k), f0, g0, h0)
+            ref = j_reference(r, alphas(k))
+            write (label, "(a, f9.6, a, f4.2)") "Ng j at alpha r =", xs(i), ", alpha =", alphas(k)
+            call check(error, abs(j - ref) <= 1.0e-11_wp*abs(ref), more=trim(label))
+            if (allocated(error)) return
+            call check_close(error, [f, g, h], [f0, g0, h0], 1.0e-14_wp, trim(label)//" f, g, h with j")
+            if (allocated(error)) return
+         end do
+         call ng_real_tail(0.0_wp, alphas(k), f, g, h, j)
+         call check_close(error, [j], [-16.0_wp*alphas(k)**7/(7.0_wp*sqrt(pi))], 1.0e-15_wp, "Ng j at r = 0")
+         if (allocated(error)) return
+         call ng_real_tail(0.7071067_wp/alphas(k), alphas(k), f, g, h, below)
+         call ng_real_tail(0.7071068_wp/alphas(k), alphas(k), f, g, h, above)
+         call check(error, abs(above - below) < 1.0e-6_wp*abs(below), more="Ng j jumps at the Boys switch")
+         if (allocated(error)) return
+         r = 12.0_wp/alphas(k)
+         call ng_real_tail(r, alphas(k), f, g, h, j)
+         call check_close(error, [j], [-15.0_wp/r**7], 1.0e-14_wp, "Ng j far limit")
+         if (allocated(error)) return
+      end do
+   contains
+      !> j = h'/r: series (2 alpha/sqrt(pi)) alpha**6 sum_{n>=3} 2n(2n-2)(2n-4) c_n x**(2n-6),
+      !> c_n = (-1)**n/(n!(2n+1)), below x = alpha r = 1; closed form above
+      pure function j_reference(r, alpha) result(j)
+         real(wp), intent(in) :: r, alpha
+         real(wp) :: j, x, c
+         integer :: n
+         x = alpha*r
+         if (x < 1.0_wp) then
+            j = 0.0_wp
+            ! c = (-1)**n/n!, from n = 2
+            c = 0.5_wp
+            do n = 3, 32
+               c = -c/real(n, wp)
+               j = j + 2.0_wp*n*(2.0_wp*n - 2.0_wp)*(2.0_wp*n - 4.0_wp)*c/real(2*n + 1, wp)*x**(2*n - 6)
+            end do
+            j = 2.0_wp*alpha/sqrt(pi)*alpha**6*j
+         else
+            j = 2.0_wp*alpha/sqrt(pi)*exp(-x*x)*(4.0_wp*alpha**4/r**2 + 10.0_wp*alpha**2/r**4 + 15.0_wp/r**6) &
+               & - 15.0_wp*erf(x)/r**7
+         end if
+      end function j_reference
+   end subroutine check_ng_tail_j
+
    !> Compare 1D UV rectangle and VV triangle with dev formulas
    subroutine check_table_1d_reference(error)
       !> Test error
@@ -629,10 +695,25 @@ contains
       call multipole_phase_case(error, m_u, "dipole")
    end subroutine check_table_3d_dipole_phase
 
+   !> Phase the analytic second-moment tail like the grid's own transform
+   !>
+   !> - Gaussian second moments 1/2 Theta:grad grad G = (2 beta**2 d.Theta.d - beta tr(Theta)) G, no dipoles:
+   !>   effective charge q - 1/2 k.Theta.k
+   !> - Traceful second moments, so the trace term is checked too; flipped second moments must fail
+   subroutine check_table_3d_quadrupole_phase(error)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      !> Zero dipoles, then second moments (xx, yy, zz, xy, xz, yz), e bohr**2
+      real(wp), parameter :: m_u(9, 3) = reshape([0.0_wp, 0.0_wp, 0.0_wp, 0.21_wp, -0.08_wp, 0.12_wp, 0.05_wp, &
+         & -0.11_wp, 0.07_wp, 0.0_wp, 0.0_wp, 0.0_wp, -0.15_wp, 0.18_wp, 0.04_wp, 0.09_wp, 0.03_wp, -0.06_wp, &
+         & 0.0_wp, 0.0_wp, 0.0_wp, 0.06_wp, 0.02_wp, -0.17_wp, -0.04_wp, 0.1_wp, 0.08_wp], [9, 3])
+      call multipole_phase_case(error, m_u, "second-moment")
+   end subroutine check_table_3d_quadrupole_phase
+
    !> Phase check of one set of tail multipoles on a Cartesian and a molecular grid
    !>
    !> @param[out] error  test failure
-   !> @param[in]  m_u    tail dipoles (3, 3)
+   !> @param[in]  m_u    tail multipoles (3 or 9, 3)
    !> @param[in]  kind   label of the multipoles
    subroutine multipole_phase_case(error, m_u, kind)
       !> Test error
@@ -675,12 +756,12 @@ contains
 
    !> Largest |rho_k - exp(-k^2/(4 beta)) uk_lr/(q_v E(k))| / (sum|q_a| + sum|m_a|) over 0 < |k| <= 4/bohr
    !>
-   !> - rho = sum_a (q_a + sign 2 beta p_a.d) (beta/pi)^(3/2)
+   !> - rho = sum_a (q_a + sign [2 beta p_a.d + 2 beta**2 d.Theta_a.d - beta tr(Theta_a)]) (beta/pi)^(3/2)
    !>   exp(-beta |d|^2), d = r - r_a, by the grid transform
    !>
    !> @param[in]  grid   updated grid with reciprocal points
    !> @param[in]  mol_u  solute
-   !> @param[in]  m_u    tail dipoles (3, 3)
+   !> @param[in]  m_u    tail multipoles (3 or 9, 3)
    !> @param[in]  sign   sign of the multipoles in the reference density; -1 checks that the test discriminates
    !> @param[out] dev    largest deviation
    !> @param[out] err    table or transform failure
@@ -705,7 +786,7 @@ contains
       type(potential_sites_type) :: site_u, site_v
       real(wp), allocatable :: u_sr(:, :), ur_lr(:, :), rho(:, :), phi(:)
       complex(wp), allocatable :: uk_lr(:, :), rho_k(:, :)
-      real(wp) :: k(3), k2, d(3), extra
+      real(wp) :: k(3), k2, d(3), extra, t(6)
       integer :: g, j, a
 
       dev = huge(1.0_wp)
@@ -724,6 +805,11 @@ contains
          do a = 1, size(q_u)
             d = grid%point(g) - mol_u%xyz(:, a)
             extra = 2.0_wp*beta*dot_product(m_u(1:3, a), d)
+            if (size(m_u, 1) == 9) then
+               t = m_u(4:9, a)
+               extra = extra + 2.0_wp*beta**2*(sum(t(1:3)*d**2) + 2.0_wp*(t(4)*d(1)*d(2) + t(5)*d(1)*d(3) &
+                  & + t(6)*d(2)*d(3))) - beta*sum(t(1:3))
+            end if
             rho(g, 1) = rho(g, 1) + (q_u(a) + sign*extra)*(beta/pi)**1.5_wp*exp(-beta*sum(d**2))
          end do
       end do
@@ -1954,15 +2040,25 @@ contains
    subroutine check_table_3d_dipole_tail_fd(error)
       !> Test error
       type(error_type), allocatable, intent(out) :: error
-      call multipole_tail_fd_case(error)
+      call multipole_tail_fd_case(error, 3)
    end subroutine check_table_3d_dipole_tail_fd
+
+   !> The same with tail dipoles and traceful second moments (9 rows)
+   subroutine check_table_3d_quadrupole_tail_fd(error)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      call multipole_tail_fd_case(error, 9)
+   end subroutine check_table_3d_quadrupole_tail_fd
 
    !> Finite-difference check of the 3D tail-multipole adjoints
    !>
    !> @param[out] error  test failure
-   subroutine multipole_tail_fd_case(error)
+   !> @param[in]  rows   3 (dipoles) or 9 (dipoles and second moments)
+   subroutine multipole_tail_fd_case(error, rows)
       !> Test error
       type(error_type), allocatable, intent(out) :: error
+      !> Rows of the tail multipoles
+      integer, intent(in) :: rows
       type(moist_error), allocatable :: err
       type(structure_type) :: mol_u
       type(moist_math_grid_3d_cartesian_type) :: grid, moved
@@ -1971,9 +2067,10 @@ contains
       real(wp), allocatable :: w_sr(:, :), w_lr(:, :), phi(:), w_phi(:), w_q(:), w_p(:, :), gradient(:, :), xyz(:, :)
       complex(wp), allocatable :: w_k(:, :)
       real(wp), parameter :: h = 1.0e-4_wp
-      !> Tail dipoles of the solute, e bohr
-      real(wp), parameter :: m_u(3, 3) = reshape([0.31_wp, -0.12_wp, 0.07_wp, -0.05_wp, 0.22_wp, -0.18_wp, &
-         & 0.11_wp, 0.04_wp, 0.26_wp], [3, 3])
+      !> Tail dipoles and second moments (xx, yy, zz, xy, xz, yz) of the solute
+      real(wp), parameter :: m_all(9, 3) = reshape([0.31_wp, -0.12_wp, 0.07_wp, 0.21_wp, -0.08_wp, 0.12_wp, &
+         & 0.05_wp, -0.11_wp, 0.07_wp, -0.05_wp, 0.22_wp, -0.18_wp, -0.15_wp, 0.18_wp, 0.04_wp, 0.09_wp, 0.03_wp, &
+         & -0.06_wp, 0.11_wp, 0.04_wp, 0.26_wp, 0.06_wp, 0.02_wp, -0.17_wp, -0.04_wp, 0.1_wp, 0.08_wp], [9, 3])
       integer :: probe(4)
       real(wp) :: val(4), fd, total(3)
       character(len=96) :: label
@@ -1991,7 +2088,7 @@ contains
       site_u%natom = 3
       site_u%has_field = .true.
       site_u%q = q_u
-      site_u%p = m_u
+      site_u%p = m_all(1:rows, :)
       site_v%natom = 2
       site_v%q = q_v
 
@@ -2006,7 +2103,7 @@ contains
 
       ! Charge and dipole adjoints
       do a = 1, 3
-         do c = 0, 3
+         do c = 0, rows
             do s = 1, 4
                probe_u = site_u
                if (c == 0) then

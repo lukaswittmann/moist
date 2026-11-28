@@ -59,7 +59,7 @@ module moist_model_moz_potential_term
       generic :: declare_pass => declare_pass_1d, declare_pass_3d
       !> Tail charges per atom; none (unallocated) by default
       procedure :: tail_charges => potential_tail_charges
-      !> Tail charges and point dipoles per atom from one fit; the tail charges and no dipoles by default
+      !> Tail charges and point multipoles per atom from one fit; the tail charges and none by default
       procedure :: tail_multipoles => potential_tail_multipoles
       !> Atoms whose charges this built term supplies; none by default
       procedure :: charges_covered => potential_charges_covered
@@ -218,12 +218,13 @@ contains
       type(error_type), allocatable, intent(out) :: error
    end subroutine potential_tail_charges
 
-   !> Tail charges and point dipoles from one fit; by default the tail charges, `p` unallocated
+   !> Tail charges and point multipoles from one fit; by default the tail charges, `p` unallocated
    !>
    !> @param[in]  self   term
    !> @param[in]  view   scoped coupling view of this term
    !> @param[out] q      tail charges per atom, e (natom); unallocated where the term has none
-   !> @param[out] p      tail point dipoles per atom, e bohr (3, natom); unallocated
+   !> @param[out] p      tail point multipoles per atom (3 or 9, natom): dipoles, e bohr, then optional symmetric
+   !>                    second moments (xx, yy, zz, xy, xz, yz), e bohr**2; unallocated
    !> @param[out] error  as from `tail_charges`
    subroutine potential_tail_multipoles(self, view, q, p, error)
       !> Term
@@ -232,7 +233,7 @@ contains
       type(coupling_view_type), intent(in) :: view
       !> Tail charges per atom, e
       real(wp), allocatable, intent(out) :: q(:)
-      !> Tail point dipoles per atom, e bohr
+      !> Tail point multipoles per atom
       real(wp), allocatable, intent(out) :: p(:, :)
       !> Error handling
       type(error_type), allocatable, intent(out) :: error
@@ -347,7 +348,7 @@ contains
    !> @param[out]    error         always set
    !> @param[in,out] grid_adjoint  optional volume adjoint accumulator; present when the geometry derivative is requested
    !> @param[in,out] gradient      optional explicit nuclear gradient, Hartree/bohr (3, natom)
-   !> @param[in]     w_pinf        optional adjoint of the tail point dipoles (3, natom)
+   !> @param[in]     w_pinf        optional adjoint of the tail point multipoles (3 or 9, natom)
    subroutine potential_accumulate_adjoint_3d(self, grid, view, w_phi, w_qinf, response, error, &
          & grid_adjoint, gradient, w_pinf)
       !> Term
@@ -368,7 +369,7 @@ contains
       type(volume_adjoint_type), intent(inout), optional :: grid_adjoint
       !> Optional explicit nuclear gradient, Hartree/bohr (3, natom)
       real(wp), intent(inout), optional :: gradient(:, :)
-      !> Optional adjoint of the tail point dipoles, (3, natom); absent when the side has none
+      !> Optional adjoint of the tail point multipoles, (3 or 9, natom); absent when the side has none
       real(wp), intent(in), optional :: w_pinf(:, :)
       call fatal_error(error, "Potential term '"//trim(self%name())//"' has no volume adjoint")
    end subroutine potential_accumulate_adjoint_3d

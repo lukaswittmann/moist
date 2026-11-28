@@ -4,7 +4,8 @@
 !> - Per-atom data from owning terms
 !> - Radial or volume field passed separately from sites
 !> - Whole-side field term owns every charge; tail charges for Ng tails only
-!> - Optional tail point dipoles beside the tail charges, from the same owning terms
+!> - Optional tail point multipoles beside the tail charges, from the same owning terms: dipoles (3 rows) or
+!>   dipoles and symmetric second moments (9 rows: x, y, z, xx, yy, zz, xy, xz, yz)
 !> - No point-charge field beside a supplied field
 module moist_model_moz_potential_sites
    use mctc_env, only: wp
@@ -22,7 +23,7 @@ module moist_model_moz_potential_sites
       type(lj_12_6_type), allocatable :: pair
       !> Merged tail charges, e (natom); absent when no term has charges
       real(wp), allocatable :: q(:)
-      !> Merged tail point dipoles, e bohr (3, natom); absent when no term supplies any
+      !> Merged tail point multipoles, e bohr and e bohr**2 (3 or 9, natom); absent when no term supplies any
       real(wp), allocatable :: p(:, :)
       !> Whether a term of the side supplies a grid field
       logical :: has_field = .false.

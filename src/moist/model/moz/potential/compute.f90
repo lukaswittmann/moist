@@ -164,7 +164,7 @@ contains
          & self%split_alpha, w_sr, w_lr, w_k, w_phi, w_q, error, gradient, grid_adjoint, w_p)
       if (allocated(error)) return
       if (.not. allocated(w_phi)) return
-      ! Branch instead of passing an unallocated actual to the optional dipole adjoint
+      ! Branch instead of passing an unallocated actual to the optional multipole adjoint
       if (allocated(w_p)) then
          call accumulate_adjoint_3d(self, grid, coupling, w_phi, w_q, response, error, grid_adjoint, gradient, w_p)
       else
@@ -386,7 +386,7 @@ contains
    !> @param[out]    error         term adjoint failure
    !> @param[in,out] grid_adjoint  optional volume adjoint accumulator; present when the geometry derivative is requested
    !> @param[in,out] gradient      optional explicit nuclear gradient, Hartree/bohr (3, natom)
-   !> @param[in]     w_p           optional adjoint of the merged tail dipoles (3, natom), masked to owners
+   !> @param[in]     w_p           optional adjoint of the merged tail multipoles (3 or 9, natom), masked to owners
    !>                              like w_q
    subroutine accumulate_adjoint_3d(self, grid, coupling, w_phi, w_q, response, error, grid_adjoint, gradient, w_p)
       !> Updated potential
@@ -407,7 +407,7 @@ contains
       type(volume_adjoint_type), intent(inout), optional :: grid_adjoint
       !> Optional explicit nuclear gradient, Hartree/bohr (3, natom)
       real(wp), intent(inout), optional :: gradient(:, :)
-      !> Optional adjoint of the merged tail dipoles (3, natom)
+      !> Optional adjoint of the merged tail multipoles (3 or 9, natom)
       real(wp), intent(in), optional :: w_p(:, :)
       !> Scoped view of a host-data term and the unbound view handed to parameter terms
       type(coupling_view_type) :: view, unbound
@@ -433,7 +433,7 @@ contains
                   if (self%charge_owner(a) == i) w_pinf(:, a) = w_p(:, a)
                end do
             end if
-            ! Branch instead of passing an unallocated actual to the optional dipole adjoint
+            ! Branch instead of passing an unallocated actual to the optional multipole adjoint
             if (term%is_host_fed()) then
                call coupling_make_view(coupling, i, view)
                if (allocated(w_pinf)) then

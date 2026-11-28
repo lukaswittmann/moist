@@ -866,7 +866,7 @@ contains
       if (allocated(error)) return
       write (unit, "(a)") "[potential]", 'charges = "ec"', "[potential.ec]", "inner_scale = 1.5", &
          & "outer_distance = 3.5", "switch_width = 0.5", "restraint_strength = -1.0", "charge_penalty = 0.2", &
-         & "multipole_order = 0", "multipole_restraint = 2.5e-6"
+         & "multipole_order = 2", "multipole_restraint = 2.5e-6"
       close (unit)
       call input%read_file(path, err, strict=.true.)
       if (.not. allocated(err)) call input%write_file(path, err)
@@ -878,7 +878,7 @@ contains
          & .and. input%potential%ec%outer_distance == 3.5_wp .and. input%potential%ec%switch_width == 0.5_wp &
          & .and. input%potential%ec%restraint_strength == -1.0_wp &
          & .and. input%potential%ec%charge_penalty == 0.2_wp &
-         & .and. input%potential%ec%multipole_order == 0 .and. input%potential%ec%multipole_restraint == 2.5e-6_wp, &
+         & .and. input%potential%ec%multipole_order == 2 .and. input%potential%ec%multipole_restraint == 2.5e-6_wp, &
          & more="EC fit settings not read")
       if (allocated(error)) return
 

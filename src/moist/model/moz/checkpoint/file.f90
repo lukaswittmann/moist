@@ -17,7 +17,7 @@
 !>   - /sites/solvent, optional /sites/solute and /solute/coordinates
 !>   - 3D UV: /longrange/status ("known", "zero" or "unknown"); a known tail also
 !>     /longrange/alpha, /charges/solute, /charges/solvent, and /charges/solute_multipoles for a tail with
-!>     atomic dipoles (3, nsolute)
+!>     atomic multipoles: (3, nsolute) dipoles or (9, nsolute) dipoles and second moments
 !>   - /metadata/closure and /metadata/theory (both optional), /metadata/temperature,
 !>     /metadata/residual, /metadata/lambda, /metadata/iterations, /metadata/converged
 !>   - /tr: physical indirect correlation, (npoint, ncol)

@@ -36,6 +36,7 @@ contains
          & new_unittest("multipole_fit_adjoint_fd", check_multipole_adjoint), &
          & new_unittest("multipole_guards", check_multipole_guards), &
          & new_unittest("multipole_fit_recovery", check_multipole_recovery), &
+         & new_unittest("quadrupole_fit_recovery", check_quadrupole_recovery), &
          & new_unittest("active_constraint_adjoint_fd", check_active_adjoint), &
          & new_unittest("bounds_and_release_fit", check_bounds_fit), &
          & new_unittest("bound_and_kink_adjoint_fd", check_bound_adjoint), &
@@ -44,7 +45,8 @@ contains
          & new_unittest("guards_and_single_atom", check_guards), &
          & new_unittest("stale_fit_and_phase_guards", check_stale_guards), &
          & new_unittest("ng_tables_and_adjoint", check_tables), &
-         & new_unittest("ng_tables_and_adjoint_dipoles", check_tables_dipoles)]
+         & new_unittest("ng_tables_and_adjoint_dipoles", check_tables_dipoles), &
+         & new_unittest("ng_tables_and_adjoint_quadrupoles", check_tables_quadrupoles)]
    end subroutine collect_moz_potential_ec
 
    !> Small asymmetric fit geometry with excluded and transition-region points
@@ -1028,6 +1030,13 @@ contains
       call multipole_tables_case(error, 1)
    end subroutine check_tables_dipoles
 
+   !> Ng tables with fitted tail charges, dipoles and quadrupoles (multipole_order 2); split off as for dipoles
+   subroutine check_tables_quadrupoles(error)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      call multipole_tables_case(error, 2)
+   end subroutine check_tables_quadrupoles
+
    !> Ng tables of one multipole order, and with the split off the adjoints of the charge-only fit
    !>
    !> @param[out] error  test failure
@@ -1141,7 +1150,8 @@ contains
       !> EC tail multipole order
       integer, intent(in) :: order
       !> FD tolerance; with dipoles the four-point round-off reaches 1.8e-9 (grows as h shrinks, also at
-      !> multipole_restraint 1e-3), against probe derivatives above 1e-4
+      !> multipole_restraint 1e-3), against probe derivatives above 1e-4. Quadrupoles: round-off ~30 times that
+      !> of dipoles at the default restraint (4.5e-8 at h = 1e-4, 5.9e-9 at h = 1e-3; 6e-11 at restraint 1e-3)
       real(wp) :: tol
       ! TODO: thread-count invariance of the fit on a grid spanning several blocks (1 vs several threads)
       type(moist_error), allocatable :: err
@@ -1158,14 +1168,24 @@ contains
       real(wp), allocatable :: sr(:, :), lr(:, :), combined(:, :), w_sr(:, :), w_lr(:, :)
       complex(wp), allocatable :: uk(:, :), w_k(:, :)
       real(wp) :: gradient(3, 3), val(4), fd, analytic, signal
-      !> Stencil step; four-point central differences
-      real(wp), parameter :: h = 1.0e-4_wp
+      !> Stencil step; four-point central differences, wider with quadrupoles against the round-off
+      real(wp) :: h
       character(len=80) :: label
       integer :: probe(3), a, c, s, ip, g, route
       call make_solute(mol)
       call set_shell(ec, mol%nat, 1.0_wp, 1.0_wp, 2.0_wp)
       ec%multipole_order = order
-      tol = merge(5.0e-9_wp, 1.0e-9_wp, order >= 1)
+      select case (order)
+      case (0)
+         h = 1.0e-4_wp
+         tol = 1.0e-9_wp
+      case (1)
+         h = 1.0e-4_wp
+         tol = 5.0e-9_wp
+      case default
+         h = 1.0e-3_wp
+         tol = 5.0e-8_wp
+      end select
       mol%charge = 0.5_wp
       call make_solvent(solvent_mol)
       call make_grid(grid, mol, err)
@@ -1423,6 +1443,16 @@ contains
       ec%multipole_restraint = 0.3_wp
       ec%reference_charges = [0.4_wp, -0.2_wp, 0.3_wp]
       call multipole_adjoint_case(error, ec)
+      if (allocated(error)) return
+      ! Quadrupoles: the same routes, also through the second-moment adjoint and the quadrupole restraint
+      ec%multipole_order = 2
+      ec%multipole_restraint = 1.0e-3_wp
+      deallocate (ec%reference_charges)
+      call multipole_adjoint_case(error, ec)
+      if (allocated(error)) return
+      ec%multipole_restraint = 0.3_wp
+      ec%reference_charges = [0.4_wp, -0.2_wp, 0.3_wp]
+      call multipole_adjoint_case(error, ec)
    end subroutine check_multipole_adjoint
 
    !> Finite-difference check of one configured charge + dipole fit
@@ -1445,9 +1475,10 @@ contains
       class(response_item_type), allocatable :: item
       real(wp), allocatable :: phi(:), dphi(:, :), w_phi(:), returned(:), sampled(:), sampled_deriv(:, :), q(:), p(:, :)
       real(wp), allocatable :: w_p(:, :)
-      !> Dipole adjoint weights
-      real(wp), parameter :: w_all(3, 3) = reshape([0.3_wp, -0.1_wp, 0.5_wp, -0.6_wp, 0.2_wp, 0.15_wp, &
-         & 0.05_wp, 0.4_wp, -0.25_wp], [3, 3])
+      !> Multipole adjoint weights; the first 3 rows for dipoles, all 9 with second moments
+      real(wp), parameter :: w_all(9, 3) = reshape([0.3_wp, -0.1_wp, 0.5_wp, 0.2_wp, -0.3_wp, 0.15_wp, 0.4_wp, &
+         & -0.2_wp, 0.1_wp, -0.6_wp, 0.2_wp, 0.15_wp, -0.1_wp, 0.25_wp, 0.3_wp, -0.15_wp, 0.05_wp, 0.35_wp, &
+         & 0.05_wp, 0.4_wp, -0.25_wp, 0.3_wp, 0.1_wp, -0.2_wp, 0.2_wp, -0.3_wp, 0.12_wp], [9, 3])
       real(wp) :: w_q(3), gradient(3, 3), val(4), analytic, fd
       real(wp), parameter :: h = 1.0e-4_wp
       character(len=80) :: label
@@ -1459,7 +1490,7 @@ contains
       call acc%init(grid%ngrid)
       w_phi = 0.02_wp*grid%xyz(2, :)
       w_q = [0.7_wp, -0.4_wp, 0.2_wp]
-      w_p = w_all
+      w_p = w_all(1:merge(9, 3, config%multipole_order >= 2), :)
       gradient = 0.0_wp
       call coupling_make_view(coupling, 1, view)
       if (.not. allocated(err)) call ec%tail_charges(view, q, err)
@@ -1526,10 +1557,10 @@ contains
    !> Multipole defaults, refusals and labels
    !>
    !> - Defaults: multipole_order 1 (charges + dipoles), multipole_restraint 1e-7
-   !> - multipole_order outside 0..1
-   !> - Nonpositive or nonfinite multipole_restraint at order 1
-   !> - Charge bounds and thresholds at order 1
-   !> - Site-table labels of both orders
+   !> - multipole_order outside 0..2
+   !> - Nonpositive or nonfinite multipole_restraint at orders 1 and 2
+   !> - Charge bounds and thresholds at orders 1 and 2
+   !> - Site-table labels of the three orders
    subroutine check_multipole_guards(error)
       !> Test error
       type(error_type), allocatable, intent(out) :: error
@@ -1537,8 +1568,8 @@ contains
       type(structure_type) :: mol
       type(moist_math_grid_3d_cartesian_type) :: grid
       type(ec_charges_type) :: ec, fresh
-      integer, parameter :: orders(2) = [-1, 2]
-      character(len=*), parameter :: labels(0:1) = [character(len=16) :: "EC", "EC+dipoles"]
+      integer, parameter :: orders(2) = [-1, 3]
+      character(len=*), parameter :: labels(0:2) = [character(len=16) :: "EC", "EC+dipoles", "EC+quadrupoles"]
       real(wp) :: restraints(3)
       integer :: i, order
       call check(error, fresh%multipole_order == 1 .and. fresh%multipole_restraint == 1.0e-7_wp, &
@@ -1557,38 +1588,40 @@ contains
          if (allocated(error)) return
          deallocate (err)
       end do
-      ec%multipole_order = 1
-      restraints = [0.0_wp, -1.0e-7_wp, ieee_value(1.0_wp, ieee_quiet_nan)]
-      do i = 1, size(restraints)
-         ec%multipole_restraint = restraints(i)
-         call ec%update(mol, err)
-         call check(error, allocated(err), more="EC accepted an invalid multipole_restraint")
-         if (allocated(error)) return
-         call check(error, index(err%message, "multipole_restraint") > 0, more=err%message)
-         if (allocated(error)) return
-         deallocate (err)
+      do order = 1, 2
+         ec%multipole_order = order
+         restraints = [0.0_wp, -1.0e-7_wp, ieee_value(1.0_wp, ieee_quiet_nan)]
+         do i = 1, size(restraints)
+            ec%multipole_restraint = restraints(i)
+            call ec%update(mol, err)
+            call check(error, allocated(err), more="EC accepted an invalid multipole_restraint")
+            if (allocated(error)) return
+            call check(error, index(err%message, "multipole_restraint") > 0, more=err%message)
+            if (allocated(error)) return
+            deallocate (err)
+         end do
+         ec%multipole_restraint = 1.0e-7_wp
+         do i = 1, 3
+            select case (i)
+            case (1)
+               ec%lower_bounds = [-1.0_wp, -1.0_wp, -1.0_wp]
+            case (2)
+               ec%upper_bounds = [1.0_wp, 1.0_wp, 1.0_wp]
+            case default
+               ec%charge_thresholds = [0.1_wp, 0.1_wp, 0.1_wp]
+            end select
+            call ec%update(mol, err)
+            call check(error, allocated(err), more="EC multipole fit accepted charge bounds or thresholds")
+            if (allocated(error)) return
+            call check(error, index(err%message, "no charge bounds") > 0, more=err%message)
+            if (allocated(error)) return
+            deallocate (err)
+            if (allocated(ec%lower_bounds)) deallocate (ec%lower_bounds)
+            if (allocated(ec%upper_bounds)) deallocate (ec%upper_bounds)
+            if (allocated(ec%charge_thresholds)) deallocate (ec%charge_thresholds)
+         end do
       end do
-      ec%multipole_restraint = 1.0e-7_wp
-      do i = 1, 3
-         select case (i)
-         case (1)
-            ec%lower_bounds = [-1.0_wp, -1.0_wp, -1.0_wp]
-         case (2)
-            ec%upper_bounds = [1.0_wp, 1.0_wp, 1.0_wp]
-         case default
-            ec%charge_thresholds = [0.1_wp, 0.1_wp, 0.1_wp]
-         end select
-         call ec%update(mol, err)
-         call check(error, allocated(err), more="EC multipole fit accepted charge bounds or thresholds")
-         if (allocated(error)) return
-         call check(error, index(err%message, "no charge bounds") > 0, more=err%message)
-         if (allocated(error)) return
-         deallocate (err)
-         if (allocated(ec%lower_bounds)) deallocate (ec%lower_bounds)
-         if (allocated(ec%upper_bounds)) deallocate (ec%upper_bounds)
-         if (allocated(ec%charge_thresholds)) deallocate (ec%charge_thresholds)
-      end do
-      do order = 0, 1
+      do order = 0, 2
          ec%multipole_order = order
          call ec%update(mol, err)
          call check_moist_error(error, err)
@@ -1680,6 +1713,118 @@ contains
       call check_close(error, [q(1), p(:, 1)], [single%charge, p_one], 1.0e-8_wp, "one-atom charge and dipole")
    end subroutine check_multipole_recovery
 
+   !> Primal checks of the charge + dipole + quadrupole fit (multipole_order 2)
+   !>
+   !> - Exact recovery of the charges, dipoles and traceless second moments of a representable field
+   !> - Exact total charge under a strong restraint toward off-sum references and an unrepresentable field;
+   !>   returned second moments traceless
+   !> - Rotation: charges invariant, dipoles rotate as vectors, second moments as R Theta R^T
+   !> - Volume-weight scale: no change; one atom: charge = total charge, dipole and second moment recovered
+   subroutine check_quadrupole_recovery(error)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      type(moist_error), allocatable :: err
+      type(structure_type) :: mol, turned, single
+      type(moist_math_grid_3d_cartesian_type) :: grid, rotated, scaled
+      type(ec_charges_type) :: ec
+      real(wp), allocatable :: phi(:), dphi(:, :), q(:), p(:, :), q2(:), p2(:, :), expected(:, :)
+      real(wp), parameter :: q_true(3) = [0.6_wp, -0.3_wp, 0.2_wp]
+      !> Dipoles, then traceless second moments (xx, yy, zz, xy, xz, yz)
+      real(wp), parameter :: m_true(9, 3) = reshape([0.21_wp, -0.13_wp, 0.08_wp, 0.3_wp, -0.1_wp, -0.2_wp, &
+         & 0.15_wp, -0.05_wp, 0.12_wp, -0.04_wp, 0.17_wp, -0.22_wp, -0.25_wp, 0.4_wp, -0.15_wp, 0.08_wp, 0.2_wp, &
+         & -0.1_wp, 0.12_wp, 0.05_wp, 0.19_wp, 0.1_wp, 0.05_wp, -0.15_wp, -0.12_wp, 0.06_wp, 0.18_wp], [9, 3])
+      real(wp), parameter :: m_one(9) = [0.15_wp, -0.25_wp, 0.1_wp, 0.2_wp, 0.1_wp, -0.3_wp, -0.08_wp, 0.14_wp, &
+         & 0.05_wp]
+      real(wp) :: rot(3, 3), axis(3), c, s
+      integer :: a
+      call make_solute(mol)
+      mol%charge = sum(q_true)
+      call lattice(grid)
+      call set_shell(ec, mol%nat, 1.0_wp, 1.0_wp)
+      ec%multipole_order = 2
+      ! The restraint bias grows linearly from the round-off floor (~5e-11 at 1e-15): 6.7e-8 at 1e-12, 6e-10 at 1e-14
+      ec%multipole_restraint = 1.0e-14_wp
+      call multipole_field(mol%xyz, q_true, m_true, grid%xyz, phi)
+      call fit_multipoles(ec, mol, grid, phi, q, p, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      call check(error, all(shape(p) == [9, 3]), more="quadrupole fit must return (9, natom) multipoles")
+      if (allocated(error)) return
+      call check_close(error, q, q_true, 1.0e-8_wp, "recovered tail charges (order 2)")
+      if (allocated(error)) return
+      call check_close(error, reshape(p, [27]), reshape(m_true, [27]), 1.0e-8_wp, "recovered tail multipoles")
+      if (allocated(error)) return
+
+      ec%multipole_restraint = 0.3_wp
+      ec%reference_charges = [0.4_wp, -0.2_wp, 0.3_wp]
+      call host_field(grid, phi, dphi)
+      call fit_multipoles(ec, mol, grid, phi, q, p, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      call check(error, abs(sum(q) - mol%charge) < 1.0e-12_wp, more="quadrupole fit lost the total charge")
+      if (allocated(error)) return
+      call check(error, maxval(abs(sum(p(4:6, :), dim=1))) < 1.0e-14_wp, more="second moments not traceless")
+      if (allocated(error)) return
+
+      axis = [1.0_wp, 2.0_wp, 2.0_wp]/3.0_wp
+      c = cos(0.7_wp)
+      s = sin(0.7_wp)
+      rot = reshape([c + axis(1)**2*(1 - c), axis(2)*axis(1)*(1 - c) + axis(3)*s, axis(3)*axis(1)*(1 - c) - axis(2)*s, &
+         & axis(1)*axis(2)*(1 - c) - axis(3)*s, c + axis(2)**2*(1 - c), axis(3)*axis(2)*(1 - c) + axis(1)*s, &
+         & axis(1)*axis(3)*(1 - c) + axis(2)*s, axis(2)*axis(3)*(1 - c) - axis(1)*s, c + axis(3)**2*(1 - c)], [3, 3])
+      turned = mol
+      turned%xyz = matmul(rot, mol%xyz)
+      rotated = grid
+      rotated%xyz = matmul(rot, grid%xyz)
+      call fit_multipoles(ec, turned, rotated, phi, q2, p2, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      call check_close(error, q2, q, 1.0e-10_wp, "tail charges after a rotation (order 2)")
+      if (allocated(error)) return
+      allocate (expected(9, 3))
+      do a = 1, 3
+         expected(1:3, a) = matmul(rot, p(1:3, a))
+         expected(4:9, a) = packed(matmul(rot, matmul(unpacked(p(4:9, a)), transpose(rot))))
+      end do
+      call check_close(error, reshape(p2, [27]), reshape(expected, [27]), 1.0e-10_wp, &
+         & "tail dipoles and second moments after a rotation")
+      if (allocated(error)) return
+      scaled = grid
+      scaled%w = 3.7_wp*grid%w
+      call fit_multipoles(ec, mol, scaled, phi, q2, p2, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      call check_close(error, [q2, reshape(p2, [27])], [q, reshape(p, [27])], 1.0e-12_wp, &
+         & "scaled volume weights (order 2)")
+      if (allocated(error)) return
+
+      call new(single, [8], reshape([0.3_wp, -0.2_wp, 0.1_wp], [3, 1]))
+      single%charge = -0.4_wp
+      call set_shell(ec, 1, 1.0_wp, 1.0_wp)
+      ec%multipole_order = 2
+      deallocate (ec%reference_charges)
+      ec%multipole_restraint = 1.0e-12_wp
+      call multipole_field(single%xyz, [single%charge], reshape(m_one, [9, 1]), grid%xyz, phi)
+      call fit_multipoles(ec, single, grid, phi, q, p, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      call check_close(error, [q(1), p(:, 1)], [single%charge, m_one], 1.0e-8_wp, &
+         & "one-atom charge, dipole and second moment")
+   contains
+      !> Symmetric matrix of a stored (xx, yy, zz, xy, xz, yz) second moment
+      pure function unpacked(t) result(m)
+         real(wp), intent(in) :: t(6)
+         real(wp) :: m(3, 3)
+         m = reshape([t(1), t(4), t(5), t(4), t(2), t(6), t(5), t(6), t(3)], [3, 3])
+      end function unpacked
+      !> Stored (xx, yy, zz, xy, xz, yz) form of a symmetric matrix
+      pure function packed(m) result(t)
+         real(wp), intent(in) :: m(3, 3)
+         real(wp) :: t(6)
+         t = [m(1, 1), m(2, 2), m(3, 3), m(1, 2), m(1, 3), m(2, 3)]
+      end function packed
+   end subroutine check_quadrupole_recovery
+
    !> Uniform lattice of 9**3 points, 1.2 bohr apart, off the atoms, unit volume weights
    !>
    !> @param[out] grid  volume samples
@@ -1701,11 +1846,12 @@ contains
       grid%w = 1.0_wp
    end subroutine lattice
 
-   !> Potential of point charges and point dipoles, sum_a q_a/d + p_a.d/d**3
+   !> Potential of point charges, point dipoles and optional traceless second moments,
+   !> sum_a q_a/d + p_a.d/d**3 + (3/2) d.Theta_a.d/d**5
    !>
    !> @param[in]  xyz  sites, bohr (3, natom)
    !> @param[in]  q    charges (natom)
-   !> @param[in]  p    dipoles (3, natom)
+   !> @param[in]  p    dipoles (3, natom), or dipoles and second moments (xx, yy, zz, xy, xz, yz) (9, natom)
    !> @param[in]  x    points, bohr (3, n)
    !> @param[out] phi  potential (n)
    subroutine multipole_field(xyz, q, p, x, phi)
@@ -1726,7 +1872,9 @@ contains
          do a = 1, size(q)
             d = x(:, g) - xyz(:, a)
             r = norm2(d)
-            phi(g) = phi(g) + q(a)/r + dot_product(p(:, a), d)/r**3
+            phi(g) = phi(g) + q(a)/r + dot_product(p(1:3, a), d)/r**3
+            if (size(p, 1) == 9) phi(g) = phi(g) + 1.5_wp*(sum(p(4:6, a)*d**2) &
+               & + 2.0_wp*(p(7, a)*d(1)*d(2) + p(8, a)*d(1)*d(3) + p(9, a)*d(2)*d(3)))/r**5
          end do
       end do
    end subroutine multipole_field

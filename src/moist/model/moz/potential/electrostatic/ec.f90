@@ -10,8 +10,12 @@
 !> - Fit adjoints returned through the potential, nuclei and volume grid
 !> - Volume grids only; no host charge request
 !> - Tail multipole order (`multipole_order`): 0 charges; 1 (default) charge + point dipole per atom in
-!>   the same fit. At order 1 both blocks are restrained by multipole_restraint relative to their own data
-!>   trace, without penalty or bounds; energy, potential response and nuclear gradient
+!>   the same fit; 2 also a traceless point quadrupole per atom. From order 1 every block is restrained by
+!>   multipole_restraint relative to its own data trace, without penalty or bounds; energy, potential
+!>   response and nuclear gradient
+!> - Quadrupoles: five coefficients per atom on a Frobenius-orthonormal traceless basis B_m (rotation-invariant
+!>   restraint), basis (3/2) d.B_m.d/|d|**5; handed on as the second moment Theta = sum_m c_m B_m, stored
+!>   (xx, yy, zz, xy, xz, yz), whose potential is 1/2 Theta:grad grad (1/d) (Buckingham Theta = 3/2 of it)
 module moist_model_moz_potential_electrostatic_ec
    use mctc_env, only: wp, error_type, fatal_error
    use mctc_io, only: structure_type
@@ -26,6 +30,7 @@ module moist_model_moz_potential_electrostatic_ec
    use moist_math_lapack, only: potrf, potrs
    use moist_data_radii_legacy, only: get_radius, rad_type
    use moist_model_moz_potential_term, only: potential_term_type, potential_name_len, charge_label_len
+   use moist_model_moz_potential_kernel_ng, only: quadrupole_form, quadrupole_apply
 !$ use omp_lib, only: omp_get_thread_num
    implicit none(type, external)
    private
@@ -36,6 +41,16 @@ module moist_model_moz_potential_electrostatic_ec
 
    !> Grid points per block of the basis products
    integer, parameter :: block_size = 256
+
+   !> Frobenius-orthonormal basis of traceless symmetric matrices, stored (xx, yy, zz, xy, xz, yz), one column per
+   !> quadrupole coefficient: (xx - yy)/sqrt(2), (2 zz - xx - yy)/sqrt(6), (xy + yx)/sqrt(2), (xz + zx)/sqrt(2),
+   !> (yz + zy)/sqrt(2)
+   real(wp), parameter :: quad_basis(6, 5) = reshape([ &
+      & sqrt(0.5_wp), -sqrt(0.5_wp), 0.0_wp, 0.0_wp, 0.0_wp, 0.0_wp, &
+      & -1.0_wp/sqrt(6.0_wp), -1.0_wp/sqrt(6.0_wp), 2.0_wp/sqrt(6.0_wp), 0.0_wp, 0.0_wp, 0.0_wp, &
+      & 0.0_wp, 0.0_wp, 0.0_wp, sqrt(0.5_wp), 0.0_wp, 0.0_wp, &
+      & 0.0_wp, 0.0_wp, 0.0_wp, 0.0_wp, sqrt(0.5_wp), 0.0_wp, &
+      & 0.0_wp, 0.0_wp, 0.0_wp, 0.0_wp, 0.0_wp, sqrt(0.5_wp)], [6, 5])
 
    !> Weighted ESP fit on the volume grid of the update
    !>
@@ -57,16 +72,17 @@ module moist_model_moz_potential_electrostatic_ec
       real(wp) :: normalization = 0.0_wp
       !> Threads of the grid's team for the basis products
       integer :: nthreads = 1
-      !> Cholesky factor (lower) of the restrained multipole Hessian H, (m, m), m = 4 natom; multipole mode
-      !> only, in place of `h`
-      !> Order: charges 1..natom, dipole components (x, y, z) of atom a at natom + 3 (a - 1) + 1..3
+      !> Cholesky factor (lower) of the restrained multipole Hessian H, (m, m), m = 4 natom (order 1) or
+      !> 9 natom (order 2); multipole mode only, in place of `h`
+      !> Order: charges 1..natom, dipole components (x, y, z) of atom a at natom + 3 (a - 1) + 1..3, quadrupole
+      !> coefficients of atom a at 4 natom + 5 (a - 1) + 1..5
       real(wp), allocatable :: factor_mp(:, :)
       !> H^-1 applied to the charge-sum direction [1 (natom); 0], for the total-charge constraint
       real(wp), allocatable :: unit_mp(:)
       !> Absolute restraint of the charge block of H, 1/bohr**2
       real(wp) :: restraint_mp = 0.0_wp
-      !> Data traces of the charge and dipole blocks: sum_g w_g sum_a 1/d**2, 1/d**4
-      real(wp) :: trace_q = 0.0_wp, trace_p = 0.0_wp
+      !> Data traces of the charge, dipole and quadrupole blocks: sum_g w_g sum_a 1/d**2, 1/d**4, 3/(2 d**6)
+      real(wp) :: trace_q = 0.0_wp, trace_p = 0.0_wp, trace_quad = 0.0_wp
    end type ec_fit_type
 
    !> Potential term with fitted, restrained atom-centered tail charges
@@ -86,9 +102,10 @@ module moist_model_moz_potential_electrostatic_ec
       real(wp) :: restraint_strength = 1.0e-4_wp
       !> Slope of the linear excess-charge penalty (order 0), e/bohr**2; nonnegative
       real(wp) :: charge_penalty = 0.1_wp
-      !> Highest atomic multipole of the tail: 0 charges, 1 charges + dipoles
+      !> Highest atomic multipole of the tail: 0 charges, 1 charges + dipoles, 2 charges + dipoles + quadrupoles
       integer :: multipole_order = 1
-      !> Restraint of both blocks (charges, dipoles) relative to the trace of their data block (order 1); positive
+      !> Restraint of every block (charges, dipoles, quadrupoles) relative to the trace of its data block
+      !> (order >= 1); positive
       real(wp) :: multipole_restraint = 1.0e-7_wp
 
       !* ------------------------ Reference charges and bounds ------------------------ *!
@@ -210,6 +227,7 @@ contains
       character(len=charge_label_len) :: label
       label = "EC"
       if (self%multipole_order == 1) label = "EC+dipoles"
+      if (self%multipole_order >= 2) label = "EC+quadrupoles"
    end function ec_charges_label
 
    !> Record the structure and validate charge restraints
@@ -243,8 +261,9 @@ contains
          call fatal_error(error, "EC fit requires positive shell settings and restraint, nonnegative penalty")
          return
       end if
-      if (self%multipole_order < 0 .or. self%multipole_order > 1) then
-         call fatal_error(error, "EC multipole_order must be 0 (charges) or 1 (charges + dipoles)")
+      if (self%multipole_order < 0 .or. self%multipole_order > 2) then
+         call fatal_error(error, "EC multipole_order must be 0 (charges), 1 (charges + dipoles) or "// &
+            & "2 (charges + dipoles + quadrupoles)")
          return
       end if
       if (self%multipole_order >= 1) then
@@ -438,7 +457,7 @@ contains
    !> Restrained Hessian of the multipole fit, factored once per geometry
    !>
    !> - Per-thread block Gram products (lower triangle), added up serially
-   !> - Charge and dipole blocks each restrained relative to the mean diagonal of their data block
+   !> - Charge, dipole and quadrupole blocks each restrained relative to the mean diagonal of their data block
    !> - Stores the Cholesky factor and H^-1 of the charge-sum direction; every solve is then one potrs
    !>
    !> @param[in]     self    updated term
@@ -458,10 +477,10 @@ contains
       !> Error handling
       type(error_type), allocatable, intent(out) :: error
       real(wp), allocatable :: h_t(:, :, :), rhs(:, :)
-      real(wp) :: lq, lp
+      real(wp) :: lq, lp, lquad
       integer :: n, m, a, ib, g0, g1, it, ngrid, info
       n = size(self%atom_xyz, 2)
-      m = fit_size(n)
+      m = fit_size(n, self%multipole_order)
       ngrid = size(fit%weight)
       allocate (h_t(m, m, nt), source=0.0_wp)
       !$omp parallel do default(shared) schedule(static) num_threads(nt) private(ib, g0, g1, it)
@@ -477,20 +496,28 @@ contains
       deallocate (h_t)
       fit%trace_q = 0.0_wp
       fit%trace_p = 0.0_wp
+      fit%trace_quad = 0.0_wp
       do a = 1, n
          fit%trace_q = fit%trace_q + fit%factor_mp(a, a)
       end do
       do a = n + 1, 4*n
          fit%trace_p = fit%trace_p + fit%factor_mp(a, a)
       end do
+      do a = 4*n + 1, m
+         fit%trace_quad = fit%trace_quad + fit%factor_mp(a, a)
+      end do
       lq = self%multipole_restraint*fit%trace_q/real(n, wp)
       lp = self%multipole_restraint*fit%trace_p/real(3*n, wp)
+      lquad = self%multipole_restraint*fit%trace_quad/real(5*n, wp)
       do a = 1, n
          fit%factor_mp(a, a) = fit%factor_mp(a, a) + lq
       end do
       fit%restraint_mp = lq
       do a = n + 1, 4*n
          fit%factor_mp(a, a) = fit%factor_mp(a, a) + lp
+      end do
+      do a = 4*n + 1, m
+         fit%factor_mp(a, a) = fit%factor_mp(a, a) + lquad
       end do
       call potrf(fit%factor_mp, info, uplo="l")
       if (info /= 0) then
@@ -831,7 +858,8 @@ contains
    !> @param[in]  self   declared term
    !> @param[in]  view   scoped coupling view
    !> @param[out] q      fitted charges, e (natom)
-   !> @param[out] p      fitted point dipoles (3, natom) at order 1; unallocated at order 0
+   !> @param[out] p      fitted point multipoles: dipoles (3, natom) at order 1; dipoles and second moments
+   !>                    (9, natom: x, y, z, xx, yy, zz, xy, xz, yz) at order 2; unallocated at order 0
    !> @param[out] error  invalid host potential or failed solve
    subroutine ec_charges_tail_multipoles(self, view, q, p, error)
       !> Declared term
@@ -923,7 +951,7 @@ contains
       type(volume_adjoint_type), intent(inout), optional :: grid_adjoint
       !> Optional explicit nuclear gradient
       real(wp), intent(inout), optional :: gradient(:, :)
-      !> Optional adjoint of the tail point multipoles, (3, natom); absent when the side has none
+      !> Optional adjoint of the tail point multipoles, (3 or 9, natom); absent when the side has none
       real(wp), intent(in), optional :: w_pinf(:, :)
       type(potential_adjoint_response_type) :: item
       real(wp), allocatable :: phi(:), dphi(:, :), q(:), v(:), residual(:), t(:), w_raw(:), w_xyz(:, :), w_w(:)
@@ -1278,10 +1306,10 @@ contains
    !>
    !> - Fit: min 1/2 x.H x - b.x with sum q = total, H = A^T W A + Lambda, b = A^T W phi + lambda_q [ref; 0]
    !> - v = P w (constrained solve of the adjoint); dL/dphi = W A v; dL/dtheta = v.(db - dH x)
-   !> - Per point g and atom a, d = r_g - R_a: basis 1/d and d/|d|**3, with derivatives
-   !>   -(v_q res_g - t_g q_a) d/|d|**3 and T u = u/|d|**3 - 3 d (d.u)/|d|**5 with u = v_p res_g - t_g p_a;
-   !>   t = A v, res = phi - A x
-   !> - Block restraints: lambda_b = s/size_b sum_g w_g sum_a k_b(d), k = 1/d**2, 1/d**4
+   !> - Per point g and atom a, d = r_g - R_a: basis 1/d, d/|d|**3 and (3/2) d.B_m.d/|d|**5, with derivatives
+   !>   -(v_q res_g - t_g q_a) d/|d|**3, T u = u/|d|**3 - 3 d (d.u)/|d|**5 with u = v_p res_g - t_g p_a, and
+   !>   3 U d/|d|**5 - (15/2) (d.U.d) d/|d|**7 with U = sum_m (v_m res_g - t_g c_m) B_m; t = A v, res = phi - A x
+   !> - Block restraints: lambda_b = s/size_b sum_g w_g sum_a k_b(d), k = 1/d**2, 1/d**4, 3/(2 d**6)
    !> - Weights w = vol mask/N: unnormalized-weight adjoint with the mean removed, as for charges
    !>
    !> @param[in]     self          declared term with a multipole fit
@@ -1290,7 +1318,7 @@ contains
    !> @param[in]     w_qinf        adjoint of the tail charges (natom)
    !> @param[in,out] item          potential adjoint item; w_phi completed here
    !> @param[out]    error         shape or solve failure
-   !> @param[in]     w_pinf        optional adjoint of the tail dipoles (3, natom)
+   !> @param[in]     w_pinf        optional adjoint of the tail multipoles, shaped like them (3 or 9, natom)
    !> @param[in,out] grid_adjoint  optional volume adjoints
    !> @param[in,out] gradient      optional explicit nuclear gradient (3, natom)
    !> @param[in]     dphi          host field derivative at the grid points (3, ngrid); with grid_adjoint
@@ -1317,18 +1345,26 @@ contains
       real(wp), allocatable, intent(in) :: dphi(:, :)
       real(wp), allocatable :: w4(:), v(:), t(:), x(:), fitted(:), residual(:)
       real(wp), allocatable :: w_raw(:), w_xyz(:, :), dmask(:), dd(:, :), rr(:), grad_t(:, :, :)
-      real(wp) :: mult, rq, rp, dr(3), u(3), ir3, mask, s2, s4, mean
-      integer :: n, m, g, a, k, it, nt
+      real(wp) :: mult, rq, rp, rquad, dr(3), u(3), uq(6), ir3, ir5, mask, s2, s4, s6, mean
+      integer :: n, m, g, a, k, kq, it, nt, order
       n = size(self%atom_xyz, 2)
-      m = fit_size(n)
+      order = self%multipole_order
+      m = fit_size(n, order)
       allocate (w4(m), source=0.0_wp)
       w4(1:n) = w_qinf
       if (present(w_pinf)) then
-         if (size(w_pinf, 1) /= 3 .or. size(w_pinf, 2) /= n) then
+         if (size(w_pinf, 1) /= merge(9, 3, order >= 2) .or. size(w_pinf, 2) /= n) then
             call fatal_error(error, "EC multipole adjoint has the wrong shape")
             return
          end if
-         w4(n + 1:4*n) = reshape(w_pinf, [3*n])
+         w4(n + 1:4*n) = reshape(w_pinf(1:3, :), [3*n])
+         ! Second-moment adjoint onto the coefficients: B^T w
+         if (order >= 2) then
+            do a = 1, n
+               kq = 4*n + 5*(a - 1)
+               w4(kq + 1:kq + 5) = matmul(w_pinf(4:9, a), quad_basis)
+            end do
+         end if
       end if
       ! No tail adjoint (no Ng split): the fit adds nothing, only the grid motion of the full field remains
       if (all(w4 == 0.0_wp)) then
@@ -1352,16 +1388,19 @@ contains
       if (allocated(error)) return
       call apply_multipole_basis(self, x, fitted)
       residual = phi - fitted
-      ! dlambda_q v_q.(ref - q) and -dlambda_p v_p.p, per unit of the summed point traces
+      ! dlambda_q v_q.(ref - q), -dlambda_p v_p.p and -dlambda_quad v_quad.c, per unit of the summed point traces
       rq = self%multipole_restraint/real(n, wp)*dot_product(v(1:n), self%reference - x(1:n))
       rp = -self%multipole_restraint/real(3*n, wp)*dot_product(v(n + 1:4*n), x(n + 1:4*n))
+      rquad = 0.0_wp
+      if (order >= 2) rquad = -self%multipole_restraint/real(5*n, wp)*dot_product(v(4*n + 1:), x(4*n + 1:))
       ! Weighted mean of the unnormalized-weight adjoint; its restraint parts are the stored data traces
-      mean = dot_product(self%fit%weight, residual*t) + rq*self%fit%trace_q + rp*self%fit%trace_p
+      mean = dot_product(self%fit%weight, residual*t) + rq*self%fit%trace_q + rp*self%fit%trace_p &
+         & + rquad*self%fit%trace_quad
       nt = self%fit%nthreads
       allocate (w_raw(grid%ngrid), w_xyz(3, grid%ngrid), source=0.0_wp)
       allocate (grad_t(3, n, nt), source=0.0_wp)
       ! Per point: distances once, the weight adjoint (mean removed), then the position adjoint per atom
-      !$omp parallel default(shared) private(g, a, k, it, dd, rr, dmask, dr, u, ir3, mask, s2, s4) &
+      !$omp parallel default(shared) private(g, a, k, kq, it, dd, rr, dmask, dr, u, uq, ir3, ir5, mask, s2, s4, s6) &
       !$omp& num_threads(nt)
       allocate (dd(3, n), rr(n), dmask(n))
       it = 1
@@ -1371,13 +1410,15 @@ contains
          if (self%fit%mask(g) <= 0.0_wp) cycle
          s2 = 0.0_wp
          s4 = 0.0_wp
+         s6 = 0.0_wp
          do a = 1, n
             dd(:, a) = grid%xyz(:, g) - self%atom_xyz(:, a)
             rr(a) = norm2(dd(:, a))
             s2 = s2 + 1.0_wp/rr(a)**2
             s4 = s4 + 1.0_wp/rr(a)**4
+            s6 = s6 + 1.5_wp/rr(a)**6
          end do
-         w_raw(g) = (residual(g)*t(g) + rq*s2 + rp*s4 - mean)/self%fit%normalization
+         w_raw(g) = (residual(g)*t(g) + rq*s2 + rp*s4 + rquad*s6 - mean)/self%fit%normalization
          call fit_mask(self, grid%xyz(:, g), mask, dmask)
          do a = 1, n
             ir3 = 1.0_wp/rr(a)**3
@@ -1387,6 +1428,13 @@ contains
                & + self%fit%weight(g)*(-(v(a)*residual(g) - t(g)*x(a))*ir3*dd(:, a) + ir3*u &
                & - 3.0_wp*dot_product(dd(:, a), u)*ir3/rr(a)**2*dd(:, a) - 2.0_wp*rq/rr(a)**4*dd(:, a) &
                & - 4.0_wp*rp/rr(a)**6*dd(:, a))
+            if (order >= 2) then
+               kq = 4*n + 5*(a - 1)
+               uq = matmul(quad_basis, v(kq + 1:kq + 5)*residual(g) - t(g)*x(kq + 1:kq + 5))
+               ir5 = ir3/rr(a)**2
+               dr = dr + self%fit%weight(g)*(3.0_wp*ir5*quadrupole_apply(uq, dd(:, a)) &
+                  & - 7.5_wp*ir5/rr(a)**2*quadrupole_form(uq, dd(:, a))*dd(:, a) - 9.0_wp*rquad/rr(a)**8*dd(:, a))
+            end if
             w_xyz(:, g) = w_xyz(:, g) + dr
             grad_t(:, a, it) = grad_t(:, a, it) - dr
          end do
@@ -1403,37 +1451,51 @@ contains
       end if
    end subroutine multipole_fit_adjoint
 
-   !> Number of fit coefficients: charges and dipoles
+   !> Number of fit coefficients: charges, plus dipoles from order 1, plus quadrupoles from order 2
    !>
-   !> @param[in] n  number of atoms
-   pure function fit_size(n) result(m)
+   !> @param[in] n      number of atoms
+   !> @param[in] order  multipole order, 1 or 2
+   pure function fit_size(n, order) result(m)
       !> Number of atoms
       integer, intent(in) :: n
+      !> Multipole order
+      integer, intent(in) :: order
       !> Number of coefficients
       integer :: m
       m = 4*n
+      if (order >= 2) m = 9*n
    end function fit_size
 
-   !> Basis row of one point: 1/d_a per atom, then d_a/|d_a|**3 per atom (x, y, z); d_a = r - R_a
+   !> Basis row of one point: 1/d_a per atom, d_a/|d_a|**3 per atom (x, y, z), and from order 2
+   !> (3/2) d_a.B_m.d_a/|d_a|**5 per atom (m = 1..5); d_a = r - R_a
    !>
    !> @param[in]  atom_xyz  nuclear coordinates, bohr (3, natom)
+   !> @param[in]  order     multipole order, 1 or 2
    !> @param[in]  x         point, bohr (3)
-   !> @param[out] row       basis row (4 natom)
-   pure subroutine multipole_basis_row(atom_xyz, x, row)
+   !> @param[out] row       basis row (4 natom or 9 natom)
+   pure subroutine multipole_basis_row(atom_xyz, order, x, row)
       !> Nuclear coordinates
       real(wp), intent(in) :: atom_xyz(:, :)
+      !> Multipole order
+      integer, intent(in) :: order
       !> Point
       real(wp), intent(in) :: x(3)
       !> Basis row
       real(wp), intent(out) :: row(:)
-      real(wp) :: d(3), r
-      integer :: a, n
+      real(wp) :: d(3), r, c5
+      integer :: a, n, mq
       n = size(atom_xyz, 2)
       do a = 1, n
          d = x - atom_xyz(:, a)
          r = norm2(d)
          row(a) = 1.0_wp/r
          row(n + 3*(a - 1) + 1:n + 3*a) = d/r**3
+         if (order >= 2) then
+            c5 = 1.5_wp/r**5
+            do mq = 1, 5
+               row(4*n + 5*(a - 1) + mq) = c5*quadrupole_form(quad_basis(:, mq), d)
+            end do
+         end if
       end do
    end subroutine multipole_basis_row
 
@@ -1460,7 +1522,7 @@ contains
       k = 0
       do i = 1, size(xyz, 2)
          if (weight(i) <= 0.0_wp) cycle
-         call multipole_basis_row(self%atom_xyz, xyz(:, i), row)
+         call multipole_basis_row(self%atom_xyz, self%multipole_order, xyz(:, i), row)
          k = k + 1
          rows(k, :) = sqrt(weight(i))*row
       end do
@@ -1488,7 +1550,7 @@ contains
       do g = 1, size(y)
          y(g) = 0.0_wp
          if (self%fit%mask(g) <= 0.0_wp) cycle
-         call multipole_basis_row(self%atom_xyz, self%fit%xyz(:, g), row)
+         call multipole_basis_row(self%atom_xyz, self%multipole_order, self%fit%xyz(:, g), row)
          y(g) = dot_product(row, x)
       end do
       !$omp end do
@@ -1510,7 +1572,7 @@ contains
       real(wp), allocatable, intent(out) :: x(:)
       real(wp), allocatable :: x_t(:, :), row(:)
       integer :: g, it, m
-      m = fit_size(size(self%atom_xyz, 2))
+      m = fit_size(size(self%atom_xyz, 2), self%multipole_order)
       allocate (x_t(m, self%fit%nthreads), source=0.0_wp)
       !$omp parallel default(shared) private(g, row, it) num_threads(self%fit%nthreads)
       allocate (row(m))
@@ -1519,7 +1581,7 @@ contains
       !$omp do schedule(static)
       do g = 1, size(y)
          if (self%fit%mask(g) <= 0.0_wp) cycle
-         call multipole_basis_row(self%atom_xyz, self%fit%xyz(:, g), row)
+         call multipole_basis_row(self%atom_xyz, self%multipole_order, self%fit%xyz(:, g), row)
          x_t(:, it) = x_t(:, it) + y(g)*row
       end do
       !$omp end do
@@ -1532,7 +1594,7 @@ contains
    !>
    !> @param[in]  self   declared term with a multipole fit
    !> @param[in]  phi    host potential, Hartree/e (ngrid)
-   !> @param[out] x      fit coefficients: charges, then dipoles (m)
+   !> @param[out] x      fit coefficients: charges, dipoles, quadrupole coefficients (m)
    !> @param[out] error  missing multipole Hessian or failed solve
    subroutine solve_multipole_fit(self, phi, x, error)
       !> Declared term
@@ -1562,7 +1624,7 @@ contains
    !> @param[in]  self  declared term with a multipole fit
    !> @param[in]  x     fit coefficients (m)
    !> @param[out] q     charges, e (natom)
-   !> @param[out] p     dipoles (3, natom)
+   !> @param[out] p     dipoles (3, natom), or dipoles and second moments sum_m c_m B_m (9, natom)
    subroutine unpack_multipoles(self, x, q, p)
       !> Declared term
       class(ec_charges_type), intent(in) :: self
@@ -1572,10 +1634,19 @@ contains
       real(wp), allocatable, intent(out) :: q(:)
       !> Multipoles
       real(wp), allocatable, intent(out) :: p(:, :)
-      integer :: n
+      integer :: n, a, kq
       n = size(self%atom_xyz, 2)
       q = x(1:n)
-      p = reshape(x(n + 1:4*n), [3, n])
+      if (self%multipole_order >= 2) then
+         allocate (p(9, n))
+         p(1:3, :) = reshape(x(n + 1:4*n), [3, n])
+         do a = 1, n
+            kq = 4*n + 5*(a - 1)
+            p(4:9, a) = matmul(quad_basis, x(kq + 1:kq + 5))
+         end do
+      else
+         p = reshape(x(n + 1:4*n), [3, n])
+      end if
    end subroutine unpack_multipoles
 
    !> min 1/2 x.H x - b.x subject to sum of the first n entries = total (charges), rest free

@@ -69,7 +69,8 @@ module moist_model_moz_checkpoint
       real(wp) :: alpha = 0.0_wp
       !> Tail charges of the solute atoms (nsolute) and of the solvent sites (ncol) of a known tail, e
       real(wp), allocatable :: solute_charges(:), solvent_charges(:)
-      !> Tail point dipoles of the solute atoms of a known tail, e bohr (3, nsolute); absent for charge-only tails
+      !> Tail point multipoles of the solute atoms of a known tail: dipoles (3, nsolute) or dipoles and second
+      !> moments (9, nsolute: x, y, z, xx, yy, zz, xy, xz, yz), e bohr and e bohr**2; absent for charge-only tails
       real(wp), allocatable :: solute_multipoles(:, :)
       !> Closure and bulk theory; provenance
       character(len=:), allocatable :: closure, theory
@@ -733,7 +734,7 @@ contains
       if (.not. all(ieee_is_finite(state%solute_charges)) .or. .not. all(ieee_is_finite(state%solvent_charges))) return
       if (allocated(state%solute_multipoles)) then
          if (size(state%solute_multipoles, 2) /= size(state%solute_xyz, 2)) return
-         if (size(state%solute_multipoles, 1) /= 3) return
+         if (size(state%solute_multipoles, 1) /= 3 .and. size(state%solute_multipoles, 1) /= 9) return
          if (.not. all(ieee_is_finite(state%solute_multipoles))) return
       end if
       tail_usable = .true.
@@ -741,7 +742,7 @@ contains
    end function tail_usable
 
    !> Long-range tail beta_s q_v sum_a [q_a erf(alpha r_a)/r_a + multipole terms] of a stored state at points
-   !> in its frame (`ng_multipole_tail`, optional tail dipoles); zero for a "zero" tail;
+   !> in its frame (`ng_multipole_tail`, optional tail dipoles and second moments); zero for a "zero" tail;
    !> the tail must pass `tail_usable`
    !>
    !> @param[in]  state  loaded state with a known or zero tail
@@ -873,7 +874,7 @@ contains
    !> @param[in]    alpha            Ng screening parameter, 1/bohr; 0 without a tail
    !> @param[in]    solute_charges   tail charges of the solute atoms, e (nsolute)
    !> @param[in]    solvent_charges  charges of the solvent sites, e (ncol)
-   !> @param[in]    solute_multipoles  optional tail dipoles of the solute atoms (3, nsolute)
+   !> @param[in]    solute_multipoles  optional tail multipoles of the solute atoms (3 or 9, nsolute)
    subroutine checkpoint_set_tail(self, ur_lr, alpha, solute_charges, solvent_charges, solute_multipoles)
       !> Store
       class(moz_checkpoint_type), intent(inout) :: self
@@ -885,7 +886,7 @@ contains
       real(wp), intent(in), optional :: solute_charges(:)
       !> Charges of the solvent sites
       real(wp), intent(in), optional :: solvent_charges(:)
-      !> Optional tail dipoles of the solute atoms
+      !> Optional tail multipoles of the solute atoms: dipoles, then optional second moments
       real(wp), intent(in), optional :: solute_multipoles(:, :)
       real(wp), allocatable :: xyz(:, :), phi(:), f(:)
       real(wp) :: scale
@@ -907,7 +908,7 @@ contains
          if (size(solute_charges) /= size(header%solute_xyz, 2) .or. size(solvent_charges) /= size(ur_lr, 2)) return
          if (present(solute_multipoles)) then
             if (size(solute_multipoles, 2) /= size(solute_charges)) return
-            if (size(solute_multipoles, 1) /= 3) return
+            if (size(solute_multipoles, 1) /= 3 .and. size(solute_multipoles, 1) /= 9) return
          end if
          call header%grid%points(xyz)
          if (size(xyz, 2) == 0 .or. size(xyz, 2) /= size(ur_lr, 1)) return

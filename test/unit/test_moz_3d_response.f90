@@ -53,6 +53,7 @@ contains
          & new_unittest("host_charges", host_charges), &
          & new_unittest("host_field", host_field), &
          & new_unittest("host_field_dipoles", host_field_dipoles), &
+         & new_unittest("host_field_quadrupoles", host_field_quadrupoles), &
          & new_unittest("fixed_terms", fixed_terms), &
          & new_unittest("scf_tables_cartesian", scf_tables_cartesian), &
          & new_unittest("scf_tables_molecular", scf_tables_molecular), &
@@ -66,6 +67,7 @@ contains
          & new_unittest("gradient_molecular", gradient_molecular), &
          & new_unittest("gradient_ec", gradient_ec), &
          & new_unittest("gradient_ec_dipoles", gradient_ec_dipoles), &
+         & new_unittest("gradient_ec_quadrupoles", gradient_ec_quadrupoles), &
          & new_unittest("gradient_drism_cartesian", gradient_drism_cartesian), &
          & new_unittest("gradient_drism_charges", gradient_drism_charges), &
          & new_unittest("gradient_drism_molecular", gradient_drism_molecular), &
@@ -970,6 +972,12 @@ contains
       call host_field_case(error, 1)
    end subroutine host_field_dipoles
 
+   !> Host-field response with fitted tail charges, dipoles and quadrupoles (EC multipole_order 2)
+   subroutine host_field_quadrupoles(error)
+      type(error_type), allocatable, intent(out) :: error
+      call host_field_case(error, 2)
+   end subroutine host_field_quadrupoles
+
    !> Host-potential response of an EC tail against central differences of the energy
    !>
    !> @param[out] error     test failure
@@ -1177,6 +1185,12 @@ contains
       type(error_type), allocatable, intent(out) :: error
       call gradient_case(1, 2, error, ec_order=1)
    end subroutine gradient_ec_dipoles
+
+   !> Cartesian gradient with fitted tail charges, dipoles and quadrupoles
+   subroutine gradient_ec_quadrupoles(error)
+      type(error_type), allocatable, intent(out) :: error
+      call gradient_case(1, 2, error, ec_order=2)
+   end subroutine gradient_ec_quadrupoles
 
    subroutine gradient_drism_cartesian(error)
       type(error_type), allocatable, intent(out) :: error
