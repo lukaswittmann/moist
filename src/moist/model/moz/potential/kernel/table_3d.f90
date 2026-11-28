@@ -9,6 +9,9 @@
 !> - Analytic reciprocal shape: (npts_k, nv)
 !> - u_pair: 12-6 potential with interaction mixing, once per atom pair
 !> - q_a, q_v: solute and solvent tail charges
+!> - Optional solute tail dipoles p_a: phi_lr gains -g(d) p_a.d, d = r - r_a, g = f'/r (the screened
+!>   dipole -p_a.grad_r erf(alpha d)/d); uk_lr the effective charge q_a - i k.p_a
+!> - Dipole geometry: d/dr of -g p.d is -(h (p.d) d + g p), h = g'/r; reciprocal d/dr_a adds -(k.p) Re(C e) k
 !> - Full solute field phi: supplied grid field, otherwise point-charge field of tail charges
 !> - Phase reference r0: the grid's transform phase reference `get_kref`; zero k = 0 mode
 !> - No split or no solute tail charges: zero tails, full field in u_sr
@@ -29,7 +32,7 @@ module moist_model_moz_potential_kernel_table_3d
    use moist_model_moz_potential_sites, only: potential_sites_type
    use moist_model_moz_potential_lj_base, only: lj_12_6_mix, lj_12_6_evaluate
    use moist_model_moz_potential_kernel_category, only: resolve_categories
-   use moist_model_moz_potential_kernel_ng, only: ng_real_tail, ng_fourier_envelope
+   use moist_model_moz_potential_kernel_ng, only: ng_real_tail, ng_fourier_envelope, ng_multipole_tail
    implicit none(type, external)
    private
 
@@ -60,6 +63,10 @@ module moist_model_moz_potential_kernel_table_3d
       real(wp), allocatable :: q_point(:)
       !> Solute tail charges, e (nu); zero-sized without tails
       real(wp), allocatable :: q_tail(:)
+      !> Whether the tails carry point dipoles
+      logical :: has_dip = .false.
+      !> Solute tail dipoles, e bohr (3, nu); zero-sized without them
+      real(wp), allocatable :: p_tail(:, :)
       !> Solvent charges, e (nv)
       real(wp), allocatable :: q_v(:)
       !> Mixed Lennard-Jones sigma per atom pair, bohr (nu, nv)
@@ -82,6 +89,8 @@ module moist_model_moz_potential_kernel_table_3d
       real(wp), allocatable :: f(:), g(:)
       !> Radial adjoint factor and adjoint of phi_lr (block_size)
       real(wp), allocatable :: s(:), w_tail(:)
+      !> Second radial factor of the Ng tail, for dipole geometry (block_size)
+      real(wp), allocatable :: h(:)
    end type block_scratch_type
 
 contains
@@ -197,8 +206,9 @@ contains
    !> @param[out]    error         category or input failure
    !> @param[in,out] gradient      optional solute nuclear gradient to accumulate, Hartree/bohr (3, nu)
    !> @param[in,out] grid_adjoint  optional volume adjoint accumulator of the model; passed with `gradient`
+   !> @param[out]    w_p           optional tail-dipole adjoint (3, nu); allocated only with tail dipoles
    subroutine evaluate_table_3d_adjoint(grid, coord_u, site_u, site_v, mixing, ng_split, alpha, &
-         & w_sr, w_lr, w_k, w_phi, w_q, error, gradient, grid_adjoint)
+         & w_sr, w_lr, w_k, w_phi, w_q, error, gradient, grid_adjoint, w_p)
       !> Volume grid with reciprocal points
       class(moist_math_grid_3d_type), intent(in) :: grid
       !> Solute coordinates, bohr (3, nu)
@@ -229,6 +239,8 @@ contains
       real(wp), intent(inout), optional :: gradient(:, :)
       !> Optional volume adjoint accumulator of the model
       type(volume_adjoint_type), intent(inout), optional :: grid_adjoint
+      !> Optional adjoint of the solute tail dipoles (3, nu); allocated only when the tails carry dipoles
+      real(wp), allocatable, intent(out), optional :: w_p(:, :)
       !> Resolved inputs
       type(table_3d_inputs_type) :: inp
       !> Adjoint of the full field (ngrid)
@@ -243,6 +255,8 @@ contains
       real(wp) :: w_kref(3)
       !> Summed solute gradient and charge adjoints
       real(wp), allocatable :: grad(:, :), wq_point(:), wq_tail(:)
+      !> Tail dipole adjoints, per thread (3, nu, nt) and summed (3, nu)
+      real(wp), allocatable :: wp_tail_t(:, :, :), wp_tail(:, :)
       !> Scratch per thread
       type(block_scratch_type), allocatable :: scratch(:)
       !> Lowest solute atom too close to a grid point, per thread
@@ -285,6 +299,7 @@ contains
       allocate (w_field(grid%ngrid), source=0.0_wp)
       if (geom) allocate (w_xyz(3, grid%ngrid), source=0.0_wp)
       allocate (grad_t(3, inp%nu, nt), wq_point_t(inp%nu, nt), wq_tail_t(inp%nu, nt), source=0.0_wp)
+      allocate (wp_tail_t(3, inp%nu, nt), source=0.0_wp)
       call new_scratch(scratch, nt, inp%nu)
       allocate (bad_t(nt), source=huge(1))
       !$omp parallel do default(shared) schedule(static) num_threads(nt) private(ib, g0, g1, it)
@@ -296,11 +311,11 @@ contains
          if (geom) then
             call adjoint_block(grid%xyz(:, g0:g1), coord_u, inp, alpha, geom, w_sr(g0:g1, :), w_lr(g0:g1, :), &
                & w_field(g0:g1), grad_t(:, :, it), wq_point_t(:, it), wq_tail_t(:, it), &
-               & scratch(it), bad_t(it), w_xyz(:, g0:g1))
+               & wp_tail_t(:, :, it), scratch(it), bad_t(it), w_xyz(:, g0:g1))
          else
             call adjoint_block(grid%xyz(:, g0:g1), coord_u, inp, alpha, geom, w_sr(g0:g1, :), w_lr(g0:g1, :), &
                & w_field(g0:g1), grad_t(:, :, it), wq_point_t(:, it), wq_tail_t(:, it), &
-               & scratch(it), bad_t(it))
+               & wp_tail_t(:, :, it), scratch(it), bad_t(it))
          end if
       end do
       !$omp end parallel do
@@ -309,13 +324,16 @@ contains
       grad = sum(grad_t, dim=3)
       wq_point = sum(wq_point_t, dim=2)
       wq_tail = sum(wq_tail_t, dim=2)
+      wp_tail = sum(wp_tail_t, dim=3)
 
       w_kref = 0.0_wp
       if (inp%tails) then
          grad_t = 0.0_wp
          wq_tail_t = 0.0_wp
-         call reciprocal_tail_adjoint(grid, coord_u, inp, alpha, geom, w_k, nt, grad_t, wq_tail_t)
+         wp_tail_t = 0.0_wp
+         call reciprocal_tail_adjoint(grid, coord_u, inp, alpha, geom, w_k, nt, grad_t, wq_tail_t, wp_tail_t)
          wq_tail = wq_tail + sum(wq_tail_t, dim=2)
+         wp_tail = wp_tail + sum(wp_tail_t, dim=3)
          if (geom) then
             grad_k = sum(grad_t, dim=3)
             grad = grad + grad_k
@@ -331,6 +349,7 @@ contains
       end if
 
       if (.not. inp%do_elec) return
+      if (inp%has_dip .and. present(w_p)) call move_alloc(wp_tail, w_p)
       call move_alloc(w_field, w_phi)
       if (allocated(site_u%q)) then
          w_q = wq_tail
@@ -405,9 +424,24 @@ contains
          if (inp%has_point) inp%q_point = site_u%q
          if (inp%tails) inp%q_tail = site_u%q
          inp%q_v = site_v%q
+         if (allocated(site_u%p)) then
+            if (size(site_u%p, 2) /= inp%nu .or. size(site_u%p, 1) /= 3) then
+               call fatal_error(error, "3D tables: tail dipoles must be (3, natom) of the solute sites")
+               return
+            end if
+            if (inp%has_point) then
+               call fatal_error(error, "3D tables: tail dipoles need a supplied solute grid field")
+               return
+            end if
+            if (inp%tails) then
+               inp%has_dip = .true.
+               inp%p_tail = site_u%p
+            end if
+         end if
       end if
       if (.not. allocated(inp%q_point)) allocate (inp%q_point(0))
       if (.not. allocated(inp%q_tail)) allocate (inp%q_tail(0))
+      if (.not. allocated(inp%p_tail)) allocate (inp%p_tail(3, 0))
       if (.not. allocated(inp%q_v)) allocate (inp%q_v(0))
       inp%check_separation = inp%do_pair .or. inp%has_point
 
@@ -440,7 +474,8 @@ contains
          allocate (scratch(it)%dist(block_size, nu), scratch(it)%diff(3, block_size))
          allocate (scratch(it)%u(block_size), scratch(it)%du(block_size), scratch(it)%acc(block_size), &
             & scratch(it)%phi(block_size), scratch(it)%phi_lr(block_size), scratch(it)%f(block_size), &
-            & scratch(it)%g(block_size), scratch(it)%s(block_size), scratch(it)%w_tail(block_size))
+            & scratch(it)%g(block_size), scratch(it)%s(block_size), scratch(it)%w_tail(block_size), &
+            & scratch(it)%h(block_size))
       end do
    end subroutine new_scratch
 
@@ -540,8 +575,13 @@ contains
          phi_lr = 0.0_wp
          if (inp%tails) then
             do a = 1, inp%nu
-               call ng_real_tail(dist(:, a), alpha, f)
-               phi_lr = phi_lr + inp%q_tail(a)*f
+               if (inp%has_dip) then
+                  ! Screened dipole: q f - g p.d, d = r - r_a, g = f'(d)/d
+                  call ng_multipole_tail(xyz, coord_u(:, a), alpha, inp%q_tail(a), inp%p_tail(:, a), phi_lr)
+               else
+                  call ng_real_tail(dist(:, a), alpha, f)
+                  phi_lr = phi_lr + inp%q_tail(a)*f
+               end if
             end do
          end if
          do v = 1, inp%nv
@@ -572,7 +612,7 @@ contains
    !> @param[in,out] sc        scratch of this thread
    !> @param[in,out] bad       lowest solute atom too close to a grid point of this thread
    subroutine adjoint_block(xyz, coord_u, inp, alpha, geom, w_sr, w_lr, w_phi, grad, wq_point, wq_tail, &
-         & sc, bad, w_xyz)
+         & wp_tail, sc, bad, w_xyz)
       !> Grid points of the block, bohr (3, n)
       real(wp), intent(in) :: xyz(:, :)
       !> Solute coordinates, bohr (3, nu)
@@ -597,11 +637,13 @@ contains
       real(wp), intent(inout) :: wq_point(:)
       !> Adjoint of the tail charges of this thread (nu)
       real(wp), intent(inout) :: wq_tail(:)
+      !> Adjoint of the tail dipoles of this thread (3, nu)
+      real(wp), intent(inout) :: wp_tail(:, :)
       !> Scratch of this thread
       type(block_scratch_type), intent(inout) :: sc
       !> Lowest solute atom too close to a grid point
       integer, intent(inout) :: bad
-      real(wp) :: inv
+      real(wp) :: inv, pd
       integer :: n, a, v, i
       n = size(xyz, 2)
       associate (diff => sc%diff(:, 1:n), dist => sc%dist(1:n, 1), u => sc%u(1:n), du => sc%du(1:n), &
@@ -643,7 +685,27 @@ contains
                   s(i) = s(i) - w_phi(i)*inp%q_point(a)*inv*inv*inv
                end do
             end if
-            if (inp%tails) then
+            if (inp%tails .and. inp%has_dip) then
+               ! phi_lr += q f(d) - g(d) p.d; d/dr: q g d - (h (p.d) d + g p)
+               if (geom) then
+                  call ng_real_tail(dist, alpha, f, g, sc%h(1:n))
+               else
+                  call ng_real_tail(dist, alpha, f, g)
+               end if
+               do i = 1, n
+                  wq_tail(a) = wq_tail(a) + w_tail(i)*f(i)
+                  wp_tail(:, a) = wp_tail(:, a) - w_tail(i)*g(i)*diff(:, i)
+               end do
+               if (geom) then
+                  do i = 1, n
+                     pd = dot_product(inp%p_tail(:, a), diff(:, i))
+                     s(i) = s(i) + w_tail(i)*(inp%q_tail(a)*g(i) - sc%h(i)*pd)
+                     ! Non-radial part -w g p
+                     w_xyz(:, i) = w_xyz(:, i) - w_tail(i)*g(i)*inp%p_tail(:, a)
+                     grad(:, a) = grad(:, a) + w_tail(i)*g(i)*inp%p_tail(:, a)
+                  end do
+               end if
+            else if (inp%tails) then
                if (geom) then
                   call ng_real_tail(dist, alpha, f, g)
                   do i = 1, n
@@ -684,12 +746,12 @@ contains
       real(wp), intent(in) :: alpha
       !> Long-range reciprocal potential (npts_k, nv)
       complex(wp), intent(inout) :: uk_lr(:, :)
-      real(wp) :: r0(3), kvec(3), env, kdotr, re_sum, im_sum, k_phase
+      real(wp) :: r0(3), kvec(3), env, kdotr, re_sum, im_sum, k_phase, kp
       integer :: j, a, v, nt
       r0 = grid%get_kref()
       nt = grid%team_size()
       !$omp parallel do default(shared) schedule(static) num_threads(nt) &
-      !$omp private(j, kvec, env, kdotr, re_sum, im_sum, k_phase, a, v)
+      !$omp private(j, kvec, env, kdotr, re_sum, im_sum, k_phase, a, v, kp)
       do j = 1, grid%npts_k
          kvec = grid%kpoint(j)
          env = ng_fourier_envelope(dot_product(kvec, kvec), alpha)
@@ -699,6 +761,12 @@ contains
             kdotr = dot_product(kvec, coord_u(:, a) - r0)
             re_sum = re_sum + inp%q_tail(a)*cos(kdotr)
             im_sum = im_sum - inp%q_tail(a)*sin(kdotr)
+            if (inp%has_dip) then
+               ! Dipole: effective charge q_a - i k.p_a
+               kp = dot_product(kvec, inp%p_tail(:, a))
+               re_sum = re_sum - kp*sin(kdotr)
+               im_sum = im_sum - kp*cos(kdotr)
+            end if
          end do
          do v = 1, inp%nv
             k_phase = inp%q_v(v)*env
@@ -724,7 +792,7 @@ contains
    !> @param[in]     nt         team size, the last extent of the per-thread buffers
    !> @param[in,out] grad_t     per-thread solute gradient (3, nu, nt)
    !> @param[in,out] wq_tail_t  per-thread tail charge adjoint (nu, nt)
-   subroutine reciprocal_tail_adjoint(grid, coord_u, inp, alpha, geom, w_k, nt, grad_t, wq_tail_t)
+   subroutine reciprocal_tail_adjoint(grid, coord_u, inp, alpha, geom, w_k, nt, grad_t, wq_tail_t, wp_tail_t)
       !> Volume grid with reciprocal points
       class(moist_math_grid_3d_type), intent(in) :: grid
       !> Solute coordinates, bohr (3, nu)
@@ -743,6 +811,8 @@ contains
       real(wp), intent(inout) :: grad_t(:, :, :)
       !> Per-thread tail charge adjoint (nu, nt)
       real(wp), intent(inout) :: wq_tail_t(:, :)
+      !> Per-thread tail dipole adjoint (3, nu, nt)
+      real(wp), intent(inout) :: wp_tail_t(:, :, :)
       real(wp) :: r0(3), kvec(3), env, kdotr
       complex(wp) :: c, ce
       integer :: j, a, v, it
@@ -764,6 +834,11 @@ contains
             kdotr = dot_product(kvec, coord_u(:, a) - r0)
             ce = c*cmplx(cos(kdotr), -sin(kdotr), kind=wp)
             wq_tail_t(a, it) = wq_tail_t(a, it) + real(ce, wp)
+            if (inp%has_dip) then
+               wp_tail_t(:, a, it) = wp_tail_t(:, a, it) + aimag(ce)*kvec
+               ! d/dr_a of -i (k.p_a) e_a: -(k.p_a) Re(C e_a) k
+               if (geom) grad_t(:, a, it) = grad_t(:, a, it) - dot_product(kvec, inp%p_tail(:, a))*real(ce, wp)*kvec
+            end if
             if (geom) grad_t(:, a, it) = grad_t(:, a, it) + inp%q_tail(a)*aimag(ce)*kvec
          end do
       end do

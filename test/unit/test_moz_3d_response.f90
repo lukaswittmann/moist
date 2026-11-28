@@ -52,6 +52,7 @@ contains
          & new_unittest("tables_weighted_molecular", tables_weighted_molecular), &
          & new_unittest("host_charges", host_charges), &
          & new_unittest("host_field", host_field), &
+         & new_unittest("host_field_dipoles", host_field_dipoles), &
          & new_unittest("fixed_terms", fixed_terms), &
          & new_unittest("scf_tables_cartesian", scf_tables_cartesian), &
          & new_unittest("scf_tables_molecular", scf_tables_molecular), &
@@ -64,6 +65,7 @@ contains
          & new_unittest("gradient_charges", gradient_charges), &
          & new_unittest("gradient_molecular", gradient_molecular), &
          & new_unittest("gradient_ec", gradient_ec), &
+         & new_unittest("gradient_ec_dipoles", gradient_ec_dipoles), &
          & new_unittest("gradient_drism_cartesian", gradient_drism_cartesian), &
          & new_unittest("gradient_drism_charges", gradient_drism_charges), &
          & new_unittest("gradient_drism_molecular", gradient_drism_molecular), &
@@ -763,7 +765,8 @@ contains
    end subroutine scf_host
 
    !> Real cSPCE-water solution, with fixed bulk shared across the FD perturbations.
-   subroutine host_model(ctx, correction, mode, model, solvent, err, reuse_initial_guess, drism, reuse_bulk, aux_n)
+   subroutine host_model(ctx, correction, mode, model, solvent, err, reuse_initial_guess, drism, reuse_bulk, aux_n, &
+         & ec_order)
       type(moist_context_type), intent(in), target :: ctx
       character(len=*), intent(in) :: correction
       integer, intent(in) :: mode
@@ -776,6 +779,8 @@ contains
       logical, intent(in), optional :: reuse_bulk
       !> Use the cartesian-aux preconditioner with this lattice and half of it nested
       integer, intent(in), optional :: aux_n
+      !> EC tail multipole order of mode 2; charges (0) by default
+      integer, intent(in), optional :: ec_order
       type(moist_math_grid_3d_cartesian_type) :: grid
       type(model_moz_3d_parameters_type) :: params
       type(monopole_type) :: charges
@@ -827,6 +832,8 @@ contains
             ec%radii = [1.5_wp, 1.5_wp, 1.5_wp]
             ec%switch_width = 1.5_wp
             ec%charge_penalty = 0.0_wp
+            ec%multipole_order = 0
+            if (present(ec_order)) ec%multipole_order = ec_order
             call model%potential%add(ec, err)
          case (3)
             call new_fixed_charges(weak_charges, 0.002_wp*sites%q, err)
@@ -954,6 +961,22 @@ contains
    !> EC field response includes both direct field and fitted-tail charge paths.
    subroutine host_field(error)
       type(error_type), allocatable, intent(out) :: error
+      call host_field_case(error, 0)
+   end subroutine host_field
+
+   !> Host-field response with fitted tail charges and atomic dipoles (EC multipole_order 1)
+   subroutine host_field_dipoles(error)
+      type(error_type), allocatable, intent(out) :: error
+      call host_field_case(error, 1)
+   end subroutine host_field_dipoles
+
+   !> Host-potential response of an EC tail against central differences of the energy
+   !>
+   !> @param[out] error     test failure
+   !> @param[in]  ec_order  EC tail multipole order
+   subroutine host_field_case(error, ec_order)
+      type(error_type), allocatable, intent(out) :: error
+      integer, intent(in) :: ec_order
       type(moist_error), allocatable :: err
       type(moist_context_type), target :: ctx
       type(solvent_vv_type) :: solvent
@@ -966,7 +989,7 @@ contains
       integer :: i, a
 
       call new_context(ctx, nthreads=2, verbosity=0)
-      call host_model(ctx, "PC+", 2, model, solvent, err)
+      call host_model(ctx, "PC+", 2, model, solvent, err, ec_order=ec_order)
       if (.not. allocated(err)) call solvent%potential%sites(sites, err)
       call check_moist_error(error, err)
       if (allocated(error)) return
@@ -990,8 +1013,9 @@ contains
       dot = sum(derivative*direction)
       fd = (ep - em)/(2.0_wp*eps)
       call check(error, dot, fd, thr=2.0e-5_wp*max(1.0e-4_wp, abs(fd)), more="EC field and fitted-tail response")
-      write (*, "(a,es12.4)") "  3D host-field FD scaled error=", abs(dot - fd)/max(1.0e-4_wp, abs(fd))
-   end subroutine host_field
+      write (*, "(a,i0,a,es12.4)") "  3D host-field FD (EC order ", ec_order, ") scaled error=", &
+         & abs(dot - fd)/max(1.0e-4_wp, abs(fd))
+   end subroutine host_field_case
 
    !> Fixed potentials yield an empty host response despite their RISM adjoint.
    subroutine fixed_terms(error)
@@ -1148,6 +1172,12 @@ contains
       call gradient_case(1, 2, error)
    end subroutine gradient_ec
 
+   !> Cartesian gradient with fitted tail charges and atomic dipoles
+   subroutine gradient_ec_dipoles(error)
+      type(error_type), allocatable, intent(out) :: error
+      call gradient_case(1, 2, error, ec_order=1)
+   end subroutine gradient_ec_dipoles
+
    subroutine gradient_drism_cartesian(error)
       type(error_type), allocatable, intent(out) :: error
       call gradient_case(1, 3, error, drism=.true.)
@@ -1173,10 +1203,12 @@ contains
    !> fixed, with both reference owners tested. The EC case adds the host's
    !> fixed-point contraction of a geometry-dependent analytic potential.
    !> Molecular cases use a smaller grid, one deformation and one FD step
-   subroutine gradient_case(kind, mode, error, drism)
+   subroutine gradient_case(kind, mode, error, drism, ec_order)
       integer, intent(in) :: kind, mode
       type(error_type), allocatable, intent(out) :: error
       logical, intent(in), optional :: drism
+      !> EC tail multipole order of mode 2; charges by default
+      integer, intent(in), optional :: ec_order
       type(moist_error), allocatable :: err
       type(moist_context_type), target :: ctx
       type(solvent_vv_type) :: solvent
@@ -1215,7 +1247,7 @@ contains
                flush (output_unit)
             end if
             call host_model(ctx, trim(corrections(ic)), mode, model, solvent, err, drism=drism, &
-               & reuse_bulk=kind == 2 .and. mode == 3)
+               & reuse_bulk=kind == 2 .and. mode == 3, ec_order=ec_order)
             if (.not. allocated(err)) call solvent%potential%sites(sites, err)
             call check_moist_error(error, err)
             if (allocated(error)) return

@@ -35,7 +35,7 @@ module moist_model_moz_checkpoint
    use moist_math_grid_layout, only: moist_math_grid_layout_type, layout_cartesian, layout_radial, layout_points
    use moist_math_grid_transfer, only: rigid_fit_type, fit_rigid, grid_transfer_type, grid_transfer_options_type, &
       & grid_transfer_report_type
-   use moist_model_moz_potential_kernel_ng, only: ng_real_tail
+   use moist_model_moz_potential_kernel_ng, only: ng_real_tail, ng_multipole_tail
    implicit none(type, external)
    private
 
@@ -69,6 +69,8 @@ module moist_model_moz_checkpoint
       real(wp) :: alpha = 0.0_wp
       !> Tail charges of the solute atoms (nsolute) and of the solvent sites (ncol) of a known tail, e
       real(wp), allocatable :: solute_charges(:), solvent_charges(:)
+      !> Tail point dipoles of the solute atoms of a known tail, e bohr (3, nsolute); absent for charge-only tails
+      real(wp), allocatable :: solute_multipoles(:, :)
       !> Closure and bulk theory; provenance
       character(len=:), allocatable :: closure, theory
       !> Temperature, K; provenance, and needed to rebuild a known tail
@@ -729,12 +731,18 @@ contains
       if (size(fshape) /= 2) return
       if (size(state%solvent_charges) /= fshape(2)) return
       if (.not. all(ieee_is_finite(state%solute_charges)) .or. .not. all(ieee_is_finite(state%solvent_charges))) return
+      if (allocated(state%solute_multipoles)) then
+         if (size(state%solute_multipoles, 2) /= size(state%solute_xyz, 2)) return
+         if (size(state%solute_multipoles, 1) /= 3) return
+         if (.not. all(ieee_is_finite(state%solute_multipoles))) return
+      end if
       tail_usable = .true.
       reason = ""
    end function tail_usable
 
-   !> Long-range tail beta_s q_v sum_a q_a erf(alpha r_a)/r_a of a stored state at points
-   !> in its frame; zero for a "zero" tail; the tail must pass `tail_usable`
+   !> Long-range tail beta_s q_v sum_a [q_a erf(alpha r_a)/r_a + multipole terms] of a stored state at points
+   !> in its frame (`ng_multipole_tail`, optional tail dipoles); zero for a "zero" tail;
+   !> the tail must pass `tail_usable`
    !>
    !> @param[in]  state  loaded state with a known or zero tail
    !> @param[in]  x      points in the stored frame, bohr (3, n)
@@ -757,8 +765,13 @@ contains
       allocate (phi(size(x, 2)), source=0.0_wp)
       allocate (f(size(x, 2)))
       do a = 1, size(state%solute_charges)
-         call ng_real_tail(norm2(x - spread(state%solute_xyz(:, a), 2, size(x, 2)), dim=1), state%alpha, f)
-         phi = phi + state%solute_charges(a)*f
+         if (allocated(state%solute_multipoles)) then
+            call ng_multipole_tail(x, state%solute_xyz(:, a), state%alpha, state%solute_charges(a), &
+               & state%solute_multipoles(:, a), phi)
+         else
+            call ng_real_tail(norm2(x - spread(state%solute_xyz(:, a), 2, size(x, 2)), dim=1), state%alpha, f)
+            phi = phi + state%solute_charges(a)*f
+         end if
       end do
       do v = 1, size(tau, 2)
          tau(:, v) = beta_s*state%solvent_charges(v)*phi
@@ -849,8 +862,8 @@ contains
 
    !> Record the long-range tail of the current 3D solve in the header
    !>
-   !> - The tail `q_v sum_a q_a erf(alpha r_a)/r_a`, rebuilt on the header points with the
-   !>   header solute coordinates, must reproduce `ur_lr`; then it is "known"
+   !> - The tail `q_v sum_a [q_a erf(alpha r_a)/r_a + multipole terms]` (`ng_multipole_tail`), rebuilt on
+   !>   the header points with the header solute coordinates, must reproduce `ur_lr`; then it is "known"
    !> - Without tail charges or with `alpha = 0`, a vanishing `ur_lr` is "zero"
    !> - Otherwise the tail is "unknown", also with tail charges on a header without points
    !>   or solute coordinates
@@ -860,7 +873,8 @@ contains
    !> @param[in]    alpha            Ng screening parameter, 1/bohr; 0 without a tail
    !> @param[in]    solute_charges   tail charges of the solute atoms, e (nsolute)
    !> @param[in]    solvent_charges  charges of the solvent sites, e (ncol)
-   subroutine checkpoint_set_tail(self, ur_lr, alpha, solute_charges, solvent_charges)
+   !> @param[in]    solute_multipoles  optional tail dipoles of the solute atoms (3, nsolute)
+   subroutine checkpoint_set_tail(self, ur_lr, alpha, solute_charges, solvent_charges, solute_multipoles)
       !> Store
       class(moz_checkpoint_type), intent(inout) :: self
       !> Long-range real-space potential
@@ -871,6 +885,8 @@ contains
       real(wp), intent(in), optional :: solute_charges(:)
       !> Charges of the solvent sites
       real(wp), intent(in), optional :: solvent_charges(:)
+      !> Optional tail dipoles of the solute atoms
+      real(wp), intent(in), optional :: solute_multipoles(:, :)
       real(wp), allocatable :: xyz(:, :), phi(:), f(:)
       real(wp) :: scale
       integer :: a, v
@@ -879,6 +895,7 @@ contains
          header%alpha = 0.0_wp
          if (allocated(header%solute_charges)) deallocate (header%solute_charges)
          if (allocated(header%solvent_charges)) deallocate (header%solvent_charges)
+         if (allocated(header%solute_multipoles)) deallocate (header%solute_multipoles)
          header%tail = tail_unknown
          scale = 1.0_wp
          if (size(ur_lr) > 0) scale = max(1.0_wp, maxval(abs(ur_lr)))
@@ -888,13 +905,22 @@ contains
          end if
          if (.not. allocated(header%solute_xyz)) return
          if (size(solute_charges) /= size(header%solute_xyz, 2) .or. size(solvent_charges) /= size(ur_lr, 2)) return
+         if (present(solute_multipoles)) then
+            if (size(solute_multipoles, 2) /= size(solute_charges)) return
+            if (size(solute_multipoles, 1) /= 3) return
+         end if
          call header%grid%points(xyz)
          if (size(xyz, 2) == 0 .or. size(xyz, 2) /= size(ur_lr, 1)) return
          allocate (phi(size(xyz, 2)), source=0.0_wp)
          allocate (f(size(xyz, 2)))
          do a = 1, size(solute_charges)
-            call ng_real_tail(norm2(xyz - spread(header%solute_xyz(:, a), 2, size(xyz, 2)), dim=1), alpha, f)
-            phi = phi + solute_charges(a)*f
+            if (present(solute_multipoles)) then
+               call ng_multipole_tail(xyz, header%solute_xyz(:, a), alpha, solute_charges(a), &
+                  & solute_multipoles(:, a), phi)
+            else
+               call ng_real_tail(norm2(xyz - spread(header%solute_xyz(:, a), 2, size(xyz, 2)), dim=1), alpha, f)
+               phi = phi + solute_charges(a)*f
+            end if
          end do
          do v = 1, size(ur_lr, 2)
             if (any(abs(solvent_charges(v)*phi - ur_lr(:, v)) > 1.0e-10_wp*scale)) return
@@ -903,6 +929,7 @@ contains
          header%alpha = alpha
          header%solute_charges = solute_charges
          header%solvent_charges = solvent_charges
+         if (present(solute_multipoles)) header%solute_multipoles = solute_multipoles
       end associate
    end subroutine checkpoint_set_tail
 

@@ -418,7 +418,8 @@ if(MOIST_TESTS)
     deposit_nan_weight deposit_zero_weight deposit_negative_weight deposit_small_box
     deposit_zero_cells deposit_zero_side deposit_other_points deposit_threads)
   set(moist_test_selected_moz_checkpoint
-    file_round_trip file_candidates file_failed_save file_version tail_status blowup_candidates blowup_tail tail_values blowup_layout
+    file_round_trip file_candidates file_failed_save file_version tail_status tail_dipoles blowup_candidates blowup_tail tail_values
+    tail_values_dipoles blowup_layout
     file_save_no_origin file_save_field_shape memory_save_no_nodes memory_save_rows refused_save_keeps
     layout_weights_size layout_kmodes_axes layout_box_dims layout_box_corner layout_box_overflow layout_corner_nan layout_radial_nodes layout_radial_order layout_points_nan layout_no_fields
     points_restart blowup_overloads blowup_unbuilt_box ramp_switch_vv ramp_switch_uv1d vv_reload vv_intermediate vv_ramp vv_unfitting uv1d_reload uv3d_reload
@@ -429,7 +430,8 @@ if(MOIST_TESTS)
   set(moist_test_selected_moz_1d_gradient intramolecular equation_geometry problem_geometry gradient_fixed gradient_host gradient_drism_fixed gradient_drism_host)
   set(moist_test_selected_moz_3d_response equation_cartesian equation_molecular tables_cartesian tables_molecular tables_weighted_cartesian tables_weighted_molecular
     scf_tables_cartesian scf_tables_molecular scf_fallback scf_host cold_guesses
-    host_charges host_field fixed_terms geometry_cartesian geometry_molecular gradient_cartesian gradient_charges gradient_molecular gradient_ec
+    host_charges host_field host_field_dipoles fixed_terms geometry_cartesian geometry_molecular gradient_cartesian gradient_charges
+    gradient_molecular gradient_ec gradient_ec_dipoles
     gradient_drism_cartesian gradient_drism_charges gradient_drism_molecular gradient_drism_ec
     aux_cartesian aux_molecular aux_model aux_unlent)
   set(moist_test_selected_math_grid_3d_transform_adjoint optional_derivatives cartesian_even cartesian_odd molecular_type12 molecular_type3

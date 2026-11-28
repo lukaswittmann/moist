@@ -16,7 +16,8 @@
 !>     /grid/shells/points, /grid/angular
 !>   - /sites/solvent, optional /sites/solute and /solute/coordinates
 !>   - 3D UV: /longrange/status ("known", "zero" or "unknown"); a known tail also
-!>     /longrange/alpha, /charges/solute, /charges/solvent
+!>     /longrange/alpha, /charges/solute, /charges/solvent, and /charges/solute_multipoles for a tail with
+!>     atomic dipoles (3, nsolute)
 !>   - /metadata/closure and /metadata/theory (both optional), /metadata/temperature,
 !>     /metadata/residual, /metadata/lambda, /metadata/iterations, /metadata/converged
 !>   - /tr: physical indirect correlation, (npoint, ncol)
@@ -227,6 +228,9 @@ contains
             if (.not. allocated(error)) call binf%adda("/longrange/alpha", "units", "1/bohr", error=error)
             if (.not. allocated(error)) call binf%add("/charges/solute", state%solute_charges, error=error)
             if (.not. allocated(error)) call binf%add("/charges/solvent", state%solvent_charges, error=error)
+            if (allocated(state%solute_multipoles) .and. .not. allocated(error)) then
+               call binf%add("/charges/solute_multipoles", state%solute_multipoles, error=error)
+            end if
          end if
       end if
       if (allocated(state%closure) .and. .not. allocated(error)) then
@@ -385,6 +389,9 @@ contains
          call binf%get("/longrange/alpha", state%alpha, error=error)
          if (.not. allocated(error)) call binf%get("/charges/solute", state%solute_charges, error=error)
          if (.not. allocated(error)) call binf%get("/charges/solvent", state%solvent_charges, error=error)
+         if (has(binf, "/charges/solute_multipoles", error)) then
+            call binf%get("/charges/solute_multipoles", state%solute_multipoles, error=error)
+         end if
       end if
    end subroutine read_optional
 

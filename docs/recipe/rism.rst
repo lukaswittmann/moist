@@ -133,8 +133,8 @@ OPLS-AA uses the structure's bond graph and requires
 
 ``custom``, ``none`` and ``ec`` cover every atom and stand alone. With ``charges = "ec"``,
 ``potential.ec`` takes the fit settings ``inner_scale``, ``outer_distance`` and ``switch_width``
-(bohr), ``restraint_strength`` and ``charge_penalty``; their defaults are those of
-``ec_charges_type``.
+(bohr), ``restraint_strength`` and ``charge_penalty`` (charge-only fit, ``multipole_order = 0``),
+``multipole_order`` and ``multipole_restraint``; their defaults are those of ``ec_charges_type``.
 
 .. code-block:: toml
 
@@ -142,7 +142,9 @@ OPLS-AA uses the structure's bond graph and requires
    inner_scale = 1.0          # shell starts at this multiple of the 1.2-scaled Bondi radii
    outer_distance = 5.0       # bohr; shell ends this far beyond the radii
    switch_width = 1.0         # bohr; width of both smooth switches
-   restraint_strength = 1e-4  # relative to the mean diagonal of the fit Hessian
+   restraint_strength = 1e-4  # order 0 only; relative to the mean diagonal of the fit Hessian
+   multipole_order = 1        # 0 charges; 1 charges + atomic dipoles (default)
+   multipole_restraint = 1e-7 # per-block restraint for multipole_order = 1
 
 The fit samples a CHELPG-like shell on the RISM grid, so the grid must cover it.
 These replace the far-field settings ``exclusion_start``, ``exclusion_end``,

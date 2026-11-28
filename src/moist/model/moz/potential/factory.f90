@@ -227,6 +227,8 @@ contains
          call self%register_real_scalar("ec.switch_width", self%ec%switch_width)
          call self%register_real_scalar("ec.restraint_strength", self%ec%restraint_strength)
          call self%register_real_scalar("ec.charge_penalty", self%ec%charge_penalty)
+         call self%register_int_scalar("ec.multipole_order", self%ec%multipole_order)
+         call self%register_real_scalar("ec.multipole_restraint", self%ec%multipole_restraint)
       end if
    end subroutine potential_entries
 

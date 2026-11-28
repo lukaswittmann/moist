@@ -4,6 +4,7 @@
 !> - Split identity, category rules and r = 0 guards
 !> - 1D and 3D reverse modes against finite differences
 !> - 3D tail phased like the grid's own transform; total gradient with the grid following the solute
+!> - 3D tail dipoles: charge, dipole, nuclear and grid-point adjoints against finite differences
 module test_moz_potential_kernel
    use mctc_env, only: wp, moist_error => error_type
    use mctc_io, only: structure_type, new
@@ -24,6 +25,7 @@ module test_moz_potential_kernel
    use moist_model_moz_potential_electrostatic_fixed, only: fixed_charges_type, new_fixed_charges
    use moist_model_moz_potential_kernel_ng, only: ng_real_tail, ng_fourier_envelope
    use moist_model_moz_potential_kernel_table_1d, only: evaluate_table_1d, evaluate_table_1d_adjoint
+   use moist_model_moz_potential_kernel_table_3d, only: evaluate_table_3d, evaluate_table_3d_adjoint
    use moist_model_moz_potential_sites, only: potential_sites_type
    use test_helpers, only: check_moist_error, fd4_scalar, fd4_offsets, get_qc_handymod_recipe
    use test_moz_fixtures, only: ref_lj
@@ -85,15 +87,18 @@ contains
       !> Collected tests
       type(unittest_type), allocatable, intent(out) :: testsuite(:)
       testsuite = [new_unittest("ng_tail_series", check_ng_tail_series), &
+         & new_unittest("ng_tail_h", check_ng_tail_h), &
          & new_unittest("table_1d_reference", check_table_1d_reference), &
          & new_unittest("table_3d_reference", check_table_3d_reference), &
          & new_unittest("table_3d_phase_convention", check_table_3d_phase_convention), &
+         & new_unittest("table_3d_dipole_phase", check_table_3d_dipole_phase), &
          & new_unittest("split_identity", check_split_identity), &
          & new_unittest("single_categories", check_single_categories), &
          & new_unittest("category_mismatch", check_category_mismatch), &
          & new_unittest("r0_guards", check_r0_guards), &
          & new_unittest("adjoint_3d_fd", check_adjoint_3d_fd), &
          & new_unittest("adjoint_3d_moved_grid_fd", check_adjoint_3d_moved_grid_fd), &
+         & new_unittest("table_3d_dipole_tail_fd", check_table_3d_dipole_tail_fd), &
          & new_unittest("custom_field_adjoint_fd", check_custom_field_adjoint_fd), &
          & new_unittest("adjoint_1d_fd", check_adjoint_1d_fd), &
          & new_unittest("adjoint_1d_field_fd", check_adjoint_1d_field_fd), &
@@ -367,6 +372,64 @@ contains
          & [4.0_wp*pi*exp(-0.25_wp/(4.0_wp*0.49_wp))/0.25_wp], 1.0e-14_wp, "Ng envelope")
    end subroutine check_ng_tail_series
 
+   !> Check the Ng factor h = g'/r of the tail-dipole gradient
+   !>
+   !> - Reference: power series below alpha r = 1, closed form above
+   !> - r = 0 limit 8 alpha**5/(5 sqrt(pi)); both sides of the Boys Taylor switch (alpha r)**2 = 0.5
+   !> - f and g unchanged when h is requested
+   subroutine check_ng_tail_h(error)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      !> alpha r around the Boys switches and far out
+      real(wp), parameter :: xs(9) = [0.0_wp, 0.05_wp, 0.2_wp, 0.7071067_wp, 0.7071068_wp, 1.3_wp, 3.0_wp, &
+         & 6.0_wp, 9.0_wp]
+      real(wp), parameter :: alphas(2) = [1.0_wp, 0.7_wp]
+      real(wp) :: r, f, g, h, f0, g0, ref, below, above
+      character(len=64) :: label
+      integer :: i, j
+      do j = 1, size(alphas)
+         do i = 1, size(xs)
+            r = xs(i)/alphas(j)
+            call ng_real_tail(r, alphas(j), f, g, h)
+            call ng_real_tail(r, alphas(j), f0, g0)
+            ref = h_reference(r, alphas(j))
+            write (label, "(a, f9.6, a, f4.2)") "Ng h at alpha r =", xs(i), ", alpha =", alphas(j)
+            call check(error, abs(h - ref) <= 1.0e-11_wp*abs(ref), more=trim(label))
+            if (allocated(error)) return
+            call check_close(error, [f, g], [f0, g0], 1.0e-14_wp, trim(label)//" f, g with h")
+            if (allocated(error)) return
+         end do
+         call ng_real_tail(0.0_wp, alphas(j), f, g, h)
+         call check_close(error, [h], [8.0_wp*alphas(j)**5/(5.0_wp*sqrt(pi))], 1.0e-15_wp, "Ng h at r = 0")
+         if (allocated(error)) return
+         call ng_real_tail(0.7071067_wp/alphas(j), alphas(j), f, g, below)
+         call ng_real_tail(0.7071068_wp/alphas(j), alphas(j), f, g, above)
+         call check(error, abs(above - below) < 1.0e-6_wp*abs(below), more="Ng h jumps at the Boys switch")
+         if (allocated(error)) return
+      end do
+   contains
+      !> h = g'/r: series (2 alpha/sqrt(pi)) alpha**4 sum_{n>=2} 2n(2n-2) c_n x**(2n-4), c_n = (-1)**n/(n!(2n+1)),
+      !> below x = alpha r = 1; closed form above
+      pure function h_reference(r, alpha) result(h)
+         real(wp), intent(in) :: r, alpha
+         real(wp) :: h, x, c
+         integer :: n
+         x = alpha*r
+         if (x < 1.0_wp) then
+            h = 0.0_wp
+            ! c = (-1)**n/n!, from n = 1
+            c = -1.0_wp
+            do n = 2, 30
+               c = -c/real(n, wp)
+               h = h + 2.0_wp*n*(2.0_wp*n - 2.0_wp)*c/real(2*n + 1, wp)*x**(2*n - 4)
+            end do
+            h = 2.0_wp*alpha/sqrt(pi)*alpha**4*h
+         else
+            h = 2.0_wp*alpha/sqrt(pi)*exp(-x*x)*(-2.0_wp*alpha**2/r**2 - 3.0_wp/r**4) + 3.0_wp*erf(x)/r**5
+         end if
+      end function h_reference
+   end subroutine check_ng_tail_h
+
    !> Compare 1D UV rectangle and VV triangle with dev formulas
    subroutine check_table_1d_reference(error)
       !> Test error
@@ -551,6 +614,133 @@ contains
       ! Quadrature-limited: 4.9e-4 at the default recipe (50, 110); phasing from point(1) gives 0.96
       call check(error, dev < 5.0e-3_wp, more="molecular tail phase deviation "//trim(buffer))
    end subroutine check_table_3d_phase_convention
+
+   !> Phase the analytic dipole tail like the grid's own transform
+   !>
+   !> - Gaussian charges and Gaussian dipoles 2 beta p.(r - R) G through `fft_r2k`: effective charge q - i k.p
+   !> - Real/reciprocal sign of the dipole term, which the adjoint finite differences cannot see
+   !> - Discriminating: the reference with flipped dipoles must fail by orders of magnitude
+   subroutine check_table_3d_dipole_phase(error)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      !> Tail dipoles of the solute, e bohr
+      real(wp), parameter :: m_u(3, 3) = reshape([0.31_wp, -0.12_wp, 0.07_wp, -0.05_wp, 0.22_wp, -0.18_wp, &
+         & 0.11_wp, 0.04_wp, 0.26_wp], [3, 3])
+      call multipole_phase_case(error, m_u, "dipole")
+   end subroutine check_table_3d_dipole_phase
+
+   !> Phase check of one set of tail multipoles on a Cartesian and a molecular grid
+   !>
+   !> @param[out] error  test failure
+   !> @param[in]  m_u    tail dipoles (3, 3)
+   !> @param[in]  kind   label of the multipoles
+   subroutine multipole_phase_case(error, m_u, kind)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      !> Tail multipoles
+      real(wp), intent(in) :: m_u(:, :)
+      !> Label
+      character(len=*), intent(in) :: kind
+      type(moist_error), allocatable :: err
+      type(structure_type) :: mol_u
+      type(moist_math_grid_3d_cartesian_type), target :: cart
+      type(moist_math_grid_3d_molecular_type), target :: molecular
+      character(len=32) :: buffer
+      real(wp) :: dev, flipped
+
+      call make_solute(mol_u)
+      call new_cartesian_point_grid(cart, err, nx=32, ny=32, nz=32, dr=0.3_wp, margin=0.0_wp)
+      if (.not. allocated(err)) call cart%update(mol_u, err)
+      if (.not. allocated(err)) call new_molecular_point_grid(molecular, err)
+      if (.not. allocated(err)) call molecular%update(mol_u, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+
+      call multipole_phase_deviation(cart, mol_u, m_u, 1.0_wp, dev, err)
+      if (.not. allocated(err)) call multipole_phase_deviation(cart, mol_u, m_u, -1.0_wp, flipped, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      write (buffer, "(2es12.4)") dev, flipped
+      call check(error, dev < 1.0e-12_wp .and. flipped > 1.0e-2_wp, &
+         & more="Cartesian "//kind//" tail phase deviation, flipped "//trim(buffer))
+      if (allocated(error)) return
+      call multipole_phase_deviation(molecular, mol_u, m_u, 1.0_wp, dev, err)
+      if (.not. allocated(err)) call multipole_phase_deviation(molecular, mol_u, m_u, -1.0_wp, flipped, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      write (buffer, "(2es12.4)") dev, flipped
+      call check(error, dev < 5.0e-3_wp .and. flipped > 1.0e-1_wp, &
+         & more="molecular "//kind//" tail phase deviation, flipped "//trim(buffer))
+   end subroutine multipole_phase_case
+
+   !> Largest |rho_k - exp(-k^2/(4 beta)) uk_lr/(q_v E(k))| / (sum|q_a| + sum|m_a|) over 0 < |k| <= 4/bohr
+   !>
+   !> - rho = sum_a (q_a + sign 2 beta p_a.d) (beta/pi)^(3/2)
+   !>   exp(-beta |d|^2), d = r - r_a, by the grid transform
+   !>
+   !> @param[in]  grid   updated grid with reciprocal points
+   !> @param[in]  mol_u  solute
+   !> @param[in]  m_u    tail dipoles (3, 3)
+   !> @param[in]  sign   sign of the multipoles in the reference density; -1 checks that the test discriminates
+   !> @param[out] dev    largest deviation
+   !> @param[out] err    table or transform failure
+   subroutine multipole_phase_deviation(grid, mol_u, m_u, sign, dev, err)
+      !> Updated grid with reciprocal points
+      class(moist_math_grid_3d_type), intent(in), target :: grid
+      !> Solute
+      type(structure_type), intent(in) :: mol_u
+      !> Tail multipoles
+      real(wp), intent(in) :: m_u(:, :)
+      !> Sign of the reference multipoles
+      real(wp), intent(in) :: sign
+      !> Largest deviation
+      real(wp), intent(out) :: dev
+      !> Table or transform failure
+      type(moist_error), allocatable, intent(out) :: err
+      !> Exponent of the Gaussian densities, 1/bohr^2
+      real(wp), parameter :: beta = 2.0_wp
+      !> Largest |k| compared, 1/bohr
+      real(wp), parameter :: kmax = 4.0_wp
+      class(moist_math_grid_3d_trafo_type), allocatable :: trafo
+      type(potential_sites_type) :: site_u, site_v
+      real(wp), allocatable :: u_sr(:, :), ur_lr(:, :), rho(:, :), phi(:)
+      complex(wp), allocatable :: uk_lr(:, :), rho_k(:, :)
+      real(wp) :: k(3), k2, d(3), extra
+      integer :: g, j, a
+
+      dev = huge(1.0_wp)
+      site_u%natom = 3
+      site_u%has_field = .true.
+      site_u%q = q_u
+      site_u%p = m_u
+      site_v%natom = 2
+      site_v%q = q_v
+      allocate (phi(grid%ngrid), source=0.0_wp)
+      call evaluate_table_3d(grid, mol_u%xyz, site_u, site_v, lb, .true., alpha, u_sr, ur_lr, uk_lr, err, phi)
+      if (allocated(err)) return
+      allocate (rho(grid%ngrid, 1), rho_k(grid%npts_k, 1))
+      do g = 1, grid%ngrid
+         rho(g, 1) = 0.0_wp
+         do a = 1, size(q_u)
+            d = grid%point(g) - mol_u%xyz(:, a)
+            extra = 2.0_wp*beta*dot_product(m_u(1:3, a), d)
+            rho(g, 1) = rho(g, 1) + (q_u(a) + sign*extra)*(beta/pi)**1.5_wp*exp(-beta*sum(d**2))
+         end do
+      end do
+      call grid%new_trafo(trafo, err)
+      if (.not. allocated(err)) call trafo%prepare(1, err)
+      if (.not. allocated(err)) call trafo%fft_r2k(rho, rho_k, err)
+      if (allocated(trafo)) call trafo%destroy()
+      if (allocated(err)) return
+      dev = 0.0_wp
+      do j = 1, grid%npts_k
+         k = grid%kpoint(j)
+         k2 = sum(k**2)
+         if (k2 < 1.0e-20_wp .or. k2 > kmax**2) cycle
+         dev = max(dev, abs(rho_k(j, 1) - exp(-0.25_wp*k2/beta)*uk_lr(j, 1)/(q_v(1)*ng_fourier_envelope(k2, alpha))))
+      end do
+      dev = dev/(sum(abs(q_u)) + sum(abs(m_u)))
+   end subroutine multipole_phase_deviation
 
    !> Largest |rho_k - exp(-k^2/(4 beta)) uk_lr/(q_v E(k))| / sum|q_a| over 0 < |k| <= 4/bohr
    !>
@@ -1685,7 +1875,8 @@ contains
    !> @param[out]    error         grid adjoint failure
    !> @param[in,out] grid_adjoint  optional volume adjoint accumulator
    !> @param[in,out] gradient      optional explicit nuclear gradient, Hartree/bohr (3, natom)
-   subroutine linear_field_adjoint_3d(self, grid, view, w_phi, w_qinf, response, error, grid_adjoint, gradient)
+   subroutine linear_field_adjoint_3d(self, grid, view, w_phi, w_qinf, response, error, grid_adjoint, gradient, &
+         & w_pinf)
       !> Term
       class(linear_field_type), intent(inout) :: self
       !> Volume grid
@@ -1704,11 +1895,182 @@ contains
       type(volume_adjoint_type), intent(inout), optional :: grid_adjoint
       !> Optional explicit nuclear gradient, Hartree/bohr (3, natom)
       real(wp), intent(inout), optional :: gradient(:, :)
+      !> Optional adjoint of the tail point dipoles (3, natom)
+      real(wp), intent(in), optional :: w_pinf(:, :)
       real(wp), allocatable :: w_xyz(:, :)
       if (.not. present(grid_adjoint)) return
       allocate (w_xyz(3, grid%ngrid), source=0.0_wp)
       w_xyz(1, :) = w_phi
       call grid_adjoint%add_weights(error, w_xyz=w_xyz)
    end subroutine linear_field_adjoint_3d
+
+   !> Weighted functional of the 3D tables with a supplied solute field and tail dipoles
+   !>
+   !> @param[in]  grid    volume grid
+   !> @param[in]  xyz     solute coordinates, bohr (3, nu)
+   !> @param[in]  site_u  solute sites with tail charges and dipoles and a field
+   !> @param[in]  site_v  solvent sites
+   !> @param[in]  phi     solute grid field (ngrid)
+   !> @param[in]  w_sr    weights of u_sr
+   !> @param[in]  w_lr    weights of ur_lr
+   !> @param[in]  w_k     weights of uk_lr
+   !> @param[out] val     functional
+   !> @param[out] err     table failure
+   subroutine eval_dipole_tables(grid, xyz, site_u, site_v, phi, w_sr, w_lr, w_k, val, err)
+      !> Volume grid
+      class(moist_math_grid_3d_type), intent(in) :: grid
+      !> Solute coordinates
+      real(wp), intent(in) :: xyz(:, :)
+      !> Solute sites
+      type(potential_sites_type), intent(in) :: site_u
+      !> Solvent sites
+      type(potential_sites_type), intent(in) :: site_v
+      !> Solute grid field
+      real(wp), intent(in) :: phi(:)
+      !> Weights of u_sr
+      real(wp), intent(in) :: w_sr(:, :)
+      !> Weights of ur_lr
+      real(wp), intent(in) :: w_lr(:, :)
+      !> Weights of uk_lr
+      complex(wp), intent(in) :: w_k(:, :)
+      !> Functional
+      real(wp), intent(out) :: val
+      !> Table failure
+      type(moist_error), allocatable, intent(out) :: err
+      real(wp), allocatable :: u_sr(:, :), ur_lr(:, :)
+      complex(wp), allocatable :: uk_lr(:, :)
+      val = 0.0_wp
+      call evaluate_table_3d(grid, xyz, site_u, site_v, lb, .true., alpha, u_sr, ur_lr, uk_lr, err, phi)
+      if (allocated(err)) return
+      val = sum(w_sr*u_sr) + sum(w_lr*ur_lr) + real(sum(conjg(w_k)*uk_lr), wp)
+   end subroutine eval_dipole_tables
+
+   !> Check the 3D tail-dipole adjoints against fourth-order finite differences
+   !>
+   !> - Solute with a supplied field, tail charges and tail dipoles; electrostatics only
+   !> - Charge, dipole, nuclear and grid-point derivatives; rigid-translation invariance
+   !>
+   !> @param[out] error  test failure
+   subroutine check_table_3d_dipole_tail_fd(error)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      call multipole_tail_fd_case(error)
+   end subroutine check_table_3d_dipole_tail_fd
+
+   !> Finite-difference check of the 3D tail-multipole adjoints
+   !>
+   !> @param[out] error  test failure
+   subroutine multipole_tail_fd_case(error)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      type(moist_error), allocatable :: err
+      type(structure_type) :: mol_u
+      type(moist_math_grid_3d_cartesian_type) :: grid, moved
+      type(potential_sites_type) :: site_u, site_v, probe_u
+      type(volume_adjoint_type) :: acc
+      real(wp), allocatable :: w_sr(:, :), w_lr(:, :), phi(:), w_phi(:), w_q(:), w_p(:, :), gradient(:, :), xyz(:, :)
+      complex(wp), allocatable :: w_k(:, :)
+      real(wp), parameter :: h = 1.0e-4_wp
+      !> Tail dipoles of the solute, e bohr
+      real(wp), parameter :: m_u(3, 3) = reshape([0.31_wp, -0.12_wp, 0.07_wp, -0.05_wp, 0.22_wp, -0.18_wp, &
+         & 0.11_wp, 0.04_wp, 0.26_wp], [3, 3])
+      integer :: probe(4)
+      real(wp) :: val(4), fd, total(3)
+      character(len=96) :: label
+      integer :: a, c, s, ip, g
+
+      call make_solute(mol_u)
+      call make_grid(grid, mol_u, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      call weights_3d(grid%ngrid, grid%npts_k, 2, w_sr, w_lr, w_k)
+      allocate (phi(grid%ngrid))
+      do g = 1, grid%ngrid
+         phi(g) = 0.05_wp*sin(0.37_wp*real(g, wp))
+      end do
+      site_u%natom = 3
+      site_u%has_field = .true.
+      site_u%q = q_u
+      site_u%p = m_u
+      site_v%natom = 2
+      site_v%q = q_v
+
+      call acc%init(grid%ngrid)
+      allocate (gradient(3, 3), source=0.0_wp)
+      call evaluate_table_3d_adjoint(grid, mol_u%xyz, site_u, site_v, lb, .true., alpha, w_sr, w_lr, w_k, &
+         & w_phi, w_q, err, gradient, acc, w_p)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      call check(error, allocated(w_p), more="tail-multipole adjoint not returned")
+      if (allocated(error)) return
+
+      ! Charge and dipole adjoints
+      do a = 1, 3
+         do c = 0, 3
+            do s = 1, 4
+               probe_u = site_u
+               if (c == 0) then
+                  probe_u%q(a) = probe_u%q(a) + fd4_offsets(s)*h
+               else
+                  probe_u%p(c, a) = probe_u%p(c, a) + fd4_offsets(s)*h
+               end if
+               call eval_dipole_tables(grid, mol_u%xyz, probe_u, site_v, phi, w_sr, w_lr, w_k, val(s), err)
+               call check_moist_error(error, err)
+               if (allocated(error)) return
+            end do
+            call fd4_scalar(val(1), val(2), val(3), val(4), h, fd, error)
+            if (allocated(error)) return
+            write (label, "(a, i0, a, i0)") "tail-multipole table: parameter adjoint atom ", a, " slot ", c
+            if (c == 0) then
+               call check_close(error, [w_q(a)], [fd], 1.0e-7_wp, trim(label))
+            else
+               call check_close(error, [w_p(c, a)], [fd], 1.0e-7_wp, trim(label))
+            end if
+            if (allocated(error)) return
+         end do
+      end do
+
+      ! Nuclear gradient
+      do a = 1, 3
+         do c = 1, 3
+            do s = 1, 4
+               xyz = mol_u%xyz
+               xyz(c, a) = xyz(c, a) + fd4_offsets(s)*h
+               call eval_dipole_tables(grid, xyz, site_u, site_v, phi, w_sr, w_lr, w_k, val(s), err)
+               call check_moist_error(error, err)
+               if (allocated(error)) return
+            end do
+            call fd4_scalar(val(1), val(2), val(3), val(4), h, fd, error)
+            if (allocated(error)) return
+            write (label, "(a, i0, a, i0)") "tail-multipole table: nuclear gradient atom ", a, " component ", c
+            call check_close(error, [gradient(c, a)], [fd], 1.0e-7_wp, trim(label))
+            if (allocated(error)) return
+         end do
+      end do
+
+      ! Grid-point adjoint (field values fixed to their points)
+      probe = [1, 2, grid%ngrid/2 + 4, grid%ngrid]
+      do ip = 1, size(probe)
+         g = probe(ip)
+         do c = 1, 3
+            do s = 1, 4
+               moved = grid
+               moved%xyz(c, g) = moved%xyz(c, g) + fd4_offsets(s)*h
+               call eval_dipole_tables(moved, mol_u%xyz, site_u, site_v, phi, w_sr, w_lr, w_k, val(s), err)
+               call check_moist_error(error, err)
+               if (allocated(error)) return
+            end do
+            call fd4_scalar(val(1), val(2), val(3), val(4), h, fd, error)
+            if (allocated(error)) return
+            write (label, "(a, i0, a, i0)") "tail-multipole table: grid adjoint point ", g, " component ", c
+            call check_close(error, [acc%w_xyz(c, g)], [fd], 1.0e-7_wp, trim(label))
+            if (allocated(error)) return
+         end do
+      end do
+
+      ! Site-built pieces move rigidly with grid, phase reference and solute
+      total = sum(acc%w_xyz, dim=2) + sum(gradient, dim=2) + acc%w_kref
+      call check(error, maxval(abs(total)) < 1.0e-10_wp, more="tail-multipole table: translation invariance")
+   end subroutine multipole_tail_fd_case
 
 end module test_moz_potential_kernel

@@ -140,8 +140,13 @@ The radii default to the Bondi radii scaled by 1.2 (H 1.1 Å, Mantina extensions
 The volume grid must cover the whole shell: a Cartesian box needs a margin of at least the largest radius plus ``outer_distance``.
 
 Near the solute the potential determines every charge well; in the far field only the total charge and the dipole leave a trace, and any restraint strong enough to fix the other modes also erases the dipole.
-The shell keeps the dipole in the tail charges, so the short-range remainder of the Ng split carries no long-range dipole field across the periodic box.
+The shell keeps most of the dipole in the tail charges. Point charges on the nuclei cannot represent the polarisation of each atom's density, though:
+for strongly polarised, extended solutes such as separated ion pairs the fit misses about 1 % of the dipole and much of the quadrupole.
+That remainder stays in the short-range part, reaches the box boundary and is amplified by the SCF, which makes the energy depend on the box size.
+Atomic dipoles (``multipole_order = 1``, the default, below) remove most of it.
 
+The restraint, penalty and bounds in the next paragraphs belong to the charge-only fit (``multipole_order = 0``);
+the multipole fit uses ``multipole_restraint`` instead (see `Atomic multipoles`_).
 ``restraint_strength`` scales the restraint relative to the data: :math:`\lambda` is ``restraint_strength`` times the mean diagonal of the data Hessian
 :math:`\sum_g \bar w_g\, |r_g-R_a|^{-2}`, so the setting is dimensionless and independent of the grid and the molecule size.
 The default ``1e-4`` damps only the modes the shell barely sees (charges of buried atoms); it must be positive.
@@ -172,8 +177,42 @@ Declarations, fields and adjoints on any other grid are refused.
 Each evaluation refits charges to the current host potential.
 Fit derivatives are included in the ``potential_adjoint`` response, the explicit nuclear gradient, and the volume
 position and quadrature-weight adjoints.
+Derivatives of the charge-only fit use the current active constraints; the linear penalty and hard bounds give a piecewise differentiable fit at constraint changes.
 EC emits no atomic-charge adjoint.
-Derivatives use the current active constraints; the linear penalty and hard bounds give a piecewise differentiable fit at constraint changes.
+
+Atomic multipoles
+^^^^^^^^^^^^^^^^^
+
+``multipole_order`` selects the tail model: ``0`` fits charges as above; ``1`` (default) fits a charge and a point dipole
+:math:`\mathbf p_a` on every atom in the same weighted least-squares problem,
+
+.. math::
+
+   \phi_\mathrm{fit}(r) = \sum_a \left[\frac{q_a}{d} + \frac{\mathbf p_a\cdot\mathbf d}{d^3}\right],
+   \qquad \mathbf d = r-R_a,\quad \sum_a q_a = Q.
+
+The charge and dipole blocks are each restrained relative to the trace of their own data block, with
+``multipole_restraint`` (default ``1e-7``; results are flat below about ``1e-6``) toward the reference charges and zero
+dipoles. The excess-charge penalty is not applied and charge bounds or thresholds are refused from order 1.
+The dipoles enter the Ng tail as the screened dipole term of a charge,
+
+.. math::
+
+   \phi_\mathrm{lr} = \sum_a \left[q_a f(d) - g(d)\,\mathbf p_a\cdot\mathbf d\right],
+   \qquad g = f'/d,
+
+with :math:`f = \mathrm{erf}(\alpha d)/d`, and as the effective charge :math:`q_a - i\,\mathbf k\cdot\mathbf p_a` in
+reciprocal space.
+The potential response, the nuclear gradient and the volume adjoints include the dipoles; the checkpoint stores them
+with the tail. The fitted values are not physical atomic properties: poorly determined combinations move between
+charges and dipoles without changing the potential.
+The fit matrix has 4 rows and columns per atom instead of one; for 300 atoms on 128³ points it builds in a few seconds
+and each refit takes a fraction of a second, small next to a 3D-RISM solve.
+
+Atomic dipoles remove most of the box-size dependence of separated ion pairs, zwitterions and other large-multipole solutes.
+A box that is small for the solute still shifts the result, and the self-consistent density can hide part of that shift
+(NaCl 10 Å apart, 96³ to 128³ at 0.5 bohr: 0.5 kcal/mol self-consistent, 0.8 kcal/mol at a fixed density). Converge the
+box size: a box-size scan detects tail errors; changing ``alpha`` or translating the solute does not.
 
 Lifecycle
 ---------

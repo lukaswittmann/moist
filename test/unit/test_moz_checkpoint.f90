@@ -88,7 +88,8 @@ module test_moz_checkpoint
    character(len=*), parameter :: file_a = "moist-test-checkpoint-a.mbin", file_b = "moist-test-checkpoint-b.mbin", &
       & file_c = "moist-test-checkpoint-c.mbin", file_d = "moist-test-checkpoint-d.mbin", &
       & file_trip = "moist-test-checkpoint-trip.mbin", file_save = "moist-test-checkpoint-save.mbin", &
-      & file_points = "moist-test-checkpoint-points.mbin", file_version = "moist-test-checkpoint-version.mbin"
+      & file_points = "moist-test-checkpoint-points.mbin", file_version = "moist-test-checkpoint-version.mbin", &
+      & file_dipoles = "moist-test-checkpoint-dipoles.mbin"
    !> Files of the candidate test of moz_checkpoint_guess, apart from file_candidates' files
    character(len=*), parameter :: file_blowup_a = "moist-test-checkpoint-blowup-a.mbin", &
       & file_blowup_b = "moist-test-checkpoint-blowup-b.mbin", file_blowup_c = "moist-test-checkpoint-blowup-c.mbin"
@@ -117,9 +118,11 @@ contains
          & new_unittest("refused_save_keeps", check_refused_save_keeps), &
          & new_unittest("file_version", check_file_version), &
          & new_unittest("tail_status", check_tail_status), &
+         & new_unittest("tail_dipoles", check_tail_dipoles), &
          & new_unittest("blowup_candidates", check_blowup_candidates), &
          & new_unittest("blowup_tail", check_blowup_tail), &
          & new_unittest("tail_values", check_tail_values), &
+         & new_unittest("tail_values_dipoles", check_tail_values_dipoles), &
          & new_unittest("blowup_layout", check_blowup_layout), &
          & new_unittest("layout_weights_size", check_layout_weights_size, should_fail=.true.), &
          & new_unittest("layout_kmodes_axes", check_layout_kmodes_axes, should_fail=.true.), &
@@ -589,6 +592,81 @@ contains
       call check(error, store%header%tail == tail_unknown, more="tail on a header without points not unknown")
    end subroutine check_tail_status
 
+   !> A tail with atomic dipoles is known only with its dipoles and survives a file round trip
+   subroutine check_tail_dipoles(error)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      call tail_multipoles_case(error)
+   end subroutine check_tail_dipoles
+
+   !> A tail with atomic dipoles is known only with its dipoles and survives a file round trip
+   !>
+   !> - The Ng tail q f - g p.d rebuilt on the Cartesian points reproduces the potential: known
+   !> - The same potential with the charges alone: unknown
+   !> - Saved dipoles are read back unchanged
+   !>
+   !> @param[out] error  test failure
+   subroutine tail_multipoles_case(error)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      type(moist_error), allocatable :: cleanup_error
+      type(moist_error), allocatable :: err, warning
+      type(memory_store_type) :: store
+      type(store_log_type), target :: log
+      type(moz_file_checkpoint_type) :: fstore
+      type(moz_checkpoint_state_type) :: state, loaded
+      character(len=:), allocatable :: source
+      logical :: found
+      real(wp), allocatable :: xyz(:, :), d(:, :), ur_lr(:, :), f(:), g(:), phi(:), p_u(:, :)
+      real(wp), parameter :: alpha = 0.8_wp, q_u(1) = [-1.0_wp], q_v(2) = [-0.8476_wp, 0.4238_wp]
+      !> Dipole of the solute atom, e bohr
+      real(wp), parameter :: m_u(3) = [0.3_wp, -0.2_wp, 0.5_wp]
+      integer :: v
+
+      p_u = reshape(m_u, [3, 1])
+      call synthetic_state(state)
+      call new_memory_store(store, log)
+      store%header = header_of(state)
+      store%header%grid = state%grid
+      store%header%solute_xyz = state%solute_xyz
+      call store%header%grid%points(xyz)
+      d = xyz - spread(state%solute_xyz(:, 1), 2, size(xyz, 2))
+      allocate (f(size(xyz, 2)), g(size(xyz, 2)), ur_lr(size(xyz, 2), 2))
+      call ng_real_tail(norm2(d, dim=1), alpha, f, g)
+      phi = q_u(1)*f - g*matmul(m_u, d)
+      do v = 1, 2
+         ur_lr(:, v) = q_v(v)*phi
+      end do
+      call store%set_tail(ur_lr, alpha, q_u, q_v, p_u)
+      call check(error, store%header%tail == tail_known .and. allocated(store%header%solute_multipoles), &
+         & more="reproduced multipole tail not known")
+      if (allocated(error)) return
+      call check(error, all(store%header%solute_multipoles == p_u), more="tail multipoles not recorded")
+      if (allocated(error)) return
+      call store%set_tail(ur_lr, alpha, q_u, q_v)
+      call check(error, store%header%tail == tail_unknown .and. .not. allocated(store%header%solute_multipoles), &
+         & more="multipole tail known from the charges alone")
+      if (allocated(error)) return
+
+      state%solute_multipoles = p_u
+      call new_file_checkpoint(fstore, file_dipoles)
+      call fstore%save(state, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      fstore%header = header_of(state)
+      call fstore%load(loaded, found, source, warning)
+      call delete_file(file_dipoles, cleanup_error)
+      if (allocated(cleanup_error)) call check_moist_error(error, cleanup_error)
+      if (allocated(error)) return
+      call check(error, found .and. .not. allocated(warning), more="saved multipole state not found")
+      if (allocated(error)) return
+      call check(error, allocated(loaded%solute_multipoles), more="tail multipoles not read back")
+      if (allocated(error)) return
+      call check(error, all(shape(loaded%solute_multipoles) == shape(p_u)), more="tail multipoles reshaped in the file")
+      if (allocated(error)) return
+      call check(error, all(loaded%solute_multipoles == p_u), more="tail multipoles changed in the file")
+   end subroutine tail_multipoles_case
+
    !> A candidate that cannot seed the grid is skipped for the next one
    !>
    !> - A state on a point grid far from the current points, and one whose points lie next
@@ -714,6 +792,25 @@ contains
    !> @param[out] error  test failure
    subroutine check_tail_values(error)
       type(error_type), allocatable, intent(out) :: error
+      call tail_values_case(error, 0)
+   end subroutine check_tail_values
+
+   !> The same transfer with stored tail dipoles: the dipole tail -g p.d is removed before the move
+   subroutine check_tail_values_dipoles(error)
+      type(error_type), allocatable, intent(out) :: error
+      call tail_values_case(error, 3)
+   end subroutine check_tail_values_dipoles
+
+   !> Tail transfer onto a shifted solute
+   !>
+   !> @param[out] error  test failure
+   !> @param[in]  rows   stored tail dipole rows: 0 (charges only) or 3 (dipoles)
+   subroutine tail_values_case(error, rows)
+      type(error_type), allocatable, intent(out) :: error
+      integer, intent(in) :: rows
+      !> Tail dipole of the solute atom, e bohr
+      real(wp), parameter :: p(3) = [0.2_wp, -0.1_wp, 0.15_wp]
+      real(wp), allocatable :: g(:)
       type(moist_context_type), target :: ctx
       type(moz_checkpoint_state_type) :: state, header
       real(wp), allocatable :: x(:, :), y(:, :), f(:), current_lr(:, :), guess(:, :), expected(:, :)
@@ -730,22 +827,29 @@ contains
       call state%grid%points(x)
       beta = 1.0_wp/(Boltzmann_constant/atomic_unit_of_energy*state%temperature)
       k = 2.0_wp*atan(1.0_wp)
-      allocate (f(size(x, 2)))
-      call ng_real_tail(norm2(x, dim=1), state%alpha, f)
+      allocate (f(size(x, 2)), g(size(x, 2)))
+      call ng_real_tail(norm2(x, dim=1), state%alpha, f, g)
+      ! Tail field per unit solvent charge, with the multipole part when stored
+      f = state%solute_charges(1)*f
+      if (rows > 0) then
+         state%solute_multipoles = reshape(p(1:rows), [rows, 1])
+         call add_multipoles(f, g, x)
+      end if
       deallocate (state%tr)
       allocate (state%tr(size(x, 2), 2))
       do v = 1, 2
-         state%tr(:, v) = 0.3_wp*v + 0.2_wp*v*cos(k*x(1, :)) &
-            & + beta*state%solute_charges(1)*state%solvent_charges(v)*f
+         state%tr(:, v) = 0.3_wp*v + 0.2_wp*v*cos(k*x(1, :)) + beta*state%solvent_charges(v)*f
       end do
       header = header_of(state)
       shift = [0.12_wp, -0.08_wp, 0.05_wp]
       header%solute_xyz(:, 1) = shift
       y = x - spread(shift, 2, size(x, 2))
-      call ng_real_tail(norm2(y, dim=1), state%alpha, f)
+      call ng_real_tail(norm2(y, dim=1), state%alpha, f, g)
+      f = state%solute_charges(1)*f
+      if (rows > 0) call add_multipoles(f, g, y)
       allocate (current_lr(size(x, 2), 2), expected(size(x, 2), 2))
       do v = 1, 2
-         current_lr(:, v) = state%solute_charges(1)*state%solvent_charges(v)*f
+         current_lr(:, v) = state%solvent_charges(v)*f
          expected(:, v) = 0.3_wp*v + 0.2_wp*v*cos(k*y(1, :))
       end do
       call moz_checkpoint_guess(state, header, ctx, beta, current_lr, guess, matched, method, reason)
@@ -756,7 +860,14 @@ contains
       call check(error, maxval(abs(guess - expected)) < 1.0e-7_wp, &
          & more="the interpolated short-range field contains a missing or interpolated Ng tail")
       call ctx%delete()
-   end subroutine check_tail_values
+   contains
+      !> Add -g p.d at points d relative to the atom
+      subroutine add_multipoles(f, g, d)
+         real(wp), intent(inout) :: f(:)
+         real(wp), intent(in) :: g(:), d(:, :)
+         f = f - g*matmul(p, d)
+      end subroutine add_multipoles
+   end subroutine tail_values_case
 
    !> A point grid without atom-centered data restarts on itself
    !>

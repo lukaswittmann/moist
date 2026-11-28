@@ -619,9 +619,10 @@ module moist_model_moz_potential
       !> @param[out]    net_charge  optional sum of the resolved solute charges, e, also without a tail
       !> @param[out]    tail_alpha  optional Ng screening parameter of the tail, 1/bohr; 0 without a tail
       !> @param[out]    tail_charges     optional solute tail charges, e (nat); unallocated without a tail
+      !> @param[out]    tail_multipoles  optional solute tail dipoles (3, nat); unallocated without them
       !> @param[out]    solvent_charges  optional solvent site charges, e (nv); unallocated without charges
       module subroutine potential_compute_3d(self, grid, u_sr, ur_lr, uk_lr, error, solvent, coupling, net_charge, &
-            & tail_alpha, tail_charges, solvent_charges)
+            & tail_alpha, tail_charges, solvent_charges, tail_multipoles)
          implicit none(type, external)
          !> Updated solute potential
          class(moz_potential_type), intent(in) :: self
@@ -647,6 +648,8 @@ module moist_model_moz_potential
          real(wp), allocatable, intent(out), optional :: tail_charges(:)
          !> Solvent site charges
          real(wp), allocatable, intent(out), optional :: solvent_charges(:)
+         !> Solute tail dipoles (3, nat); unallocated without tail dipoles
+         real(wp), allocatable, intent(out), optional :: tail_multipoles(:, :)
       end subroutine potential_compute_3d
 
       !> Reverse mode of the 1D UV tables

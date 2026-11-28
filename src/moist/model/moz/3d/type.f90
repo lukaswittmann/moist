@@ -484,6 +484,7 @@ contains
       type(solvent_vv_thermodynamics_type) :: bulk
       type(model_moz_3d_thermodynamics_type) :: thermo
       real(wp), allocatable :: u_sr(:, :), ur_lr(:, :), guess(:, :), tail_charges(:), solvent_charges(:)
+      real(wp), allocatable :: tail_multipoles(:, :)
       logical, allocatable :: matched(:)
       complex(wp), allocatable :: uk_lr(:, :)
       type(prettyprinter) :: pp
@@ -505,7 +506,8 @@ contains
       end if
       call self%potential%compute(self%grid, u_sr, ur_lr, uk_lr, error, &
          & solvent=self%solvent%potential, coupling=coupling, net_charge=tail_charge, &
-         & tail_alpha=tail_alpha, tail_charges=tail_charges, solvent_charges=solvent_charges)
+         & tail_alpha=tail_alpha, tail_charges=tail_charges, solvent_charges=solvent_charges, &
+         & tail_multipoles=tail_multipoles)
       if (allocated(error)) return
       call self%prepare_finite_size(tail_charge, error)
       if (allocated(error)) then
@@ -543,7 +545,9 @@ contains
       if (allocated(self%checkpoint)) then
          call set_checkpoint_header(self)
          ! Branch instead of passing unallocated actuals to the optional charges
-         if (allocated(tail_charges) .and. allocated(solvent_charges)) then
+         if (allocated(tail_charges) .and. allocated(solvent_charges) .and. allocated(tail_multipoles)) then
+            call self%checkpoint%set_tail(ur_lr, tail_alpha, tail_charges, solvent_charges, tail_multipoles)
+         else if (allocated(tail_charges) .and. allocated(solvent_charges)) then
             call self%checkpoint%set_tail(ur_lr, tail_alpha, tail_charges, solvent_charges)
          else
             call self%checkpoint%set_tail(ur_lr, 0.0_wp)

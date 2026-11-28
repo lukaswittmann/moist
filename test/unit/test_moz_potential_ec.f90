@@ -33,6 +33,9 @@ contains
          & new_unittest("restraints", check_restraints), &
          & new_unittest("tail_dipole", check_tail_dipole), &
          & new_unittest("fit_adjoint_fd", check_adjoint), &
+         & new_unittest("multipole_fit_adjoint_fd", check_multipole_adjoint), &
+         & new_unittest("multipole_guards", check_multipole_guards), &
+         & new_unittest("multipole_fit_recovery", check_multipole_recovery), &
          & new_unittest("active_constraint_adjoint_fd", check_active_adjoint), &
          & new_unittest("bounds_and_release_fit", check_bounds_fit), &
          & new_unittest("bound_and_kink_adjoint_fd", check_bound_adjoint), &
@@ -40,7 +43,8 @@ contains
          & new_unittest("bad_inverted_bounds", check_bad_inverted_bounds, should_fail=.true.), &
          & new_unittest("guards_and_single_atom", check_guards), &
          & new_unittest("stale_fit_and_phase_guards", check_stale_guards), &
-         & new_unittest("ng_tables_and_adjoint", check_tables)]
+         & new_unittest("ng_tables_and_adjoint", check_tables), &
+         & new_unittest("ng_tables_and_adjoint_dipoles", check_tables_dipoles)]
    end subroutine collect_moz_potential_ec
 
    !> Small asymmetric fit geometry with excluded and transition-region points
@@ -83,6 +87,8 @@ contains
       real(wp), intent(in) :: width
       !> Optional distance beyond the radii where the shell ends
       real(wp), intent(in), optional :: outer
+      ! Charge-only fit unless the test asks for multipoles
+      ec%multipole_order = 0
       ec%radii = spread(start, 1, natom)
       ec%inner_scale = 1.0_wp
       ec%switch_width = width
@@ -115,6 +121,8 @@ contains
       grid%w = [1.0_wp, 1.0_wp, 1.0_wp, 1.0_wp, 1.0_wp]
       phi = [100.0_wp, 0.3_wp, -0.1_wp, 0.2_wp, 100.0_wp]
       ec%charge_penalty = 0.0_wp
+      ! Charge-only fit: five samples
+      ec%multipole_order = 0
       call check(error, ec%inner_scale == 1.0_wp .and. ec%outer_distance == 5.0_wp .and. ec%switch_width == 1.0_wp &
          & .and. ec%restraint_strength == 1.0e-4_wp, more="EC shell defaults changed")
       if (allocated(error)) return
@@ -454,6 +462,8 @@ contains
       real(wp), allocatable :: phi(:), q(:), q_weak(:)
       real(wp) :: source(3), dipole(3, 3), host(3), tail(3), weak(3), d(3)
       integer :: g, a
+      ! Charge-only fit
+      ec%multipole_order = 0
       ! HCN, bohr
       call new(mol, [1, 6, 7], reshape([0.0_wp, 0.0_wp, -2.015_wp, 0.0_wp, 0.0_wp, 0.0_wp, &
          & 0.0_wp, 0.0_wp, 2.185_wp], [3, 3]))
@@ -693,6 +703,7 @@ contains
       type(moist_math_grid_3d_cartesian_type) :: grid
       type(ec_charges_type) :: ec
       call fixture(mol, grid)
+      ec%multipole_order = 0
       ec%charge_penalty = 0.0_wp
       ec%upper_bounds = [0.1_wp, 0.1_wp, 0.1_wp]
       call ec%update(mol, err)
@@ -708,6 +719,7 @@ contains
       type(moist_math_grid_3d_cartesian_type) :: grid
       type(ec_charges_type) :: ec
       call fixture(mol, grid)
+      ec%multipole_order = 0
       ec%charge_penalty = 0.0_wp
       ec%lower_bounds = [0.2_wp, -10.0_wp, -10.0_wp]
       ec%upper_bounds = [0.1_wp, 10.0_wp, 10.0_wp]
@@ -950,7 +962,8 @@ contains
    !> @param[in]  w_k    reciprocal-space tail weights
    !> @param[out] value  scalar functional
    !> @param[out] err    evaluation failure
-   subroutine table_functional(mol, grid, phi, solvent, w_sr, w_lr, w_k, value, err)
+   !> @param[in]  order  EC tail multipole order
+   subroutine table_functional(mol, grid, phi, solvent, w_sr, w_lr, w_k, value, err, order)
       !> Solute structure
       type(structure_type), intent(in) :: mol
       !> Volume grid
@@ -969,6 +982,8 @@ contains
       real(wp), intent(out) :: value
       !> Evaluation failure
       type(moist_error), allocatable, intent(out) :: err
+      !> EC tail multipole order
+      integer, intent(in) :: order
       type(moz_potential_type) :: pot
       type(ec_charges_type) :: ec
       type(custom_lj_type) :: lj
@@ -976,6 +991,7 @@ contains
       real(wp), allocatable :: sr(:, :), lr(:, :)
       complex(wp), allocatable :: uk(:, :)
       call set_shell(ec, mol%nat, 1.0_wp, 1.0_wp, 2.0_wp)
+      ec%multipole_order = order
       call new_custom_lj(lj, sigma_u, eps_u, err)
       if (.not. allocated(err)) call pot%add(lj, err)
       if (.not. allocated(err)) call pot%add(ec, err)
@@ -999,6 +1015,134 @@ contains
    subroutine check_tables(error)
       !> Test error
       type(error_type), allocatable, intent(out) :: error
+      call tables_case(error, 0)
+   end subroutine check_tables
+
+   !> The Ng-table checks with fitted tail charges and atomic dipoles at the default multipole_restraint
+   !>
+   !> - Split on: recombination, nuclear, host-potential, grid-point and weight derivatives as for charges
+   !> - Split off: no tail adjoint, so the potential adjoint, gradient and grid adjoints equal those of order 0
+   subroutine check_tables_dipoles(error)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      call multipole_tables_case(error, 1)
+   end subroutine check_tables_dipoles
+
+   !> Ng tables of one multipole order, and with the split off the adjoints of the charge-only fit
+   !>
+   !> @param[out] error  test failure
+   !> @param[in]  order  EC tail multipole order, 1 or 2
+   subroutine multipole_tables_case(error, order)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      !> EC tail multipole order
+      integer, intent(in) :: order
+      type(moist_error), allocatable :: err
+      real(wp) :: gradient(3, 3), reference(3, 3)
+      real(wp), allocatable :: w_phi(:), w_xyz(:, :), w_w(:), ref_phi(:), ref_xyz(:, :), ref_w(:)
+      call tables_case(error, order)
+      if (allocated(error)) return
+      call split_off_adjoint(0, reference, ref_phi, ref_xyz, ref_w, err)
+      if (.not. allocated(err)) call split_off_adjoint(order, gradient, w_phi, w_xyz, w_w, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      call check(error, maxval(abs(reference)) > 1.0e-4_wp, more="split-off gradient probe is below the scale")
+      if (allocated(error)) return
+      call check_close(error, reshape(gradient, [9]), reshape(reference, [9]), 1.0e-12_wp, "split-off gradient")
+      if (allocated(error)) return
+      call check_close(error, w_phi, ref_phi, 1.0e-12_wp, "split-off potential adjoint")
+      if (allocated(error)) return
+      call check_close(error, reshape(w_xyz, [size(w_xyz)]), reshape(ref_xyz, [size(ref_xyz)]), 1.0e-12_wp, &
+         & "split-off grid-point adjoint")
+      if (allocated(error)) return
+      call check_close(error, w_w, ref_w, 1.0e-12_wp, "split-off weight adjoint")
+   end subroutine multipole_tables_case
+
+   !> Potential adjoint of the table functional with the Ng split off
+   !>
+   !> @param[in]  order     EC tail multipole order
+   !> @param[out] gradient  explicit nuclear gradient (3, 3)
+   !> @param[out] w_phi     host potential adjoint (ngrid)
+   !> @param[out] w_xyz     grid-point adjoint (3, ngrid)
+   !> @param[out] w_w       volume-weight adjoint (ngrid)
+   !> @param[out] err       setup or adjoint failure
+   subroutine split_off_adjoint(order, gradient, w_phi, w_xyz, w_w, err)
+      !> EC tail multipole order
+      integer, intent(in) :: order
+      !> Explicit nuclear gradient
+      real(wp), intent(out) :: gradient(3, 3)
+      !> Host potential adjoint
+      real(wp), allocatable, intent(out) :: w_phi(:)
+      !> Grid-point adjoint
+      real(wp), allocatable, intent(out) :: w_xyz(:, :)
+      !> Volume-weight adjoint
+      real(wp), allocatable, intent(out) :: w_w(:)
+      !> Setup or adjoint failure
+      type(moist_error), allocatable, intent(out) :: err
+      type(structure_type) :: mol, solvent_mol
+      type(moist_math_grid_3d_cartesian_type) :: grid
+      type(moz_potential_type) :: pot, solvent
+      type(ec_charges_type) :: ec
+      type(custom_lj_type) :: lj
+      type(coupling_type), target :: coupling
+      type(response_type) :: response
+      type(volume_adjoint_type) :: acc
+      class(response_item_type), allocatable :: item
+      real(wp), allocatable :: phi(:), dphi(:, :), sr(:, :), lr(:, :), w_sr(:, :), w_lr(:, :)
+      complex(wp), allocatable :: uk(:, :), w_k(:, :)
+      gradient = 0.0_wp
+      call make_solute(mol)
+      call set_shell(ec, mol%nat, 1.0_wp, 1.0_wp, 2.0_wp)
+      ec%multipole_order = order
+      mol%charge = 0.5_wp
+      call make_solvent(solvent_mol)
+      call make_grid(grid, mol, err)
+      if (.not. allocated(err)) call make_potential(solvent, solvent_mol, err, sigma_v, eps_v, q_v)
+      call host_field(grid, phi, dphi)
+      if (.not. allocated(err)) call new_custom_lj(lj, sigma_u, eps_u, err)
+      if (.not. allocated(err)) call pot%add(lj, err)
+      if (.not. allocated(err)) call pot%add(ec, err)
+      if (.not. allocated(err)) call pot%update(mol, grid, err)
+      call coupling_begin_registration(coupling)
+      if (.not. allocated(err)) call pot%declare(grid, coupling, err)
+      call coupling_snapshot(coupling, ngrid=grid%ngrid, natom=mol%nat)
+      if (.not. allocated(err)) call answer(coupling, moist_phase_gradient, phi, dphi, err)
+      if (.not. allocated(err)) call pot%set_ng_split(.false., 1.0_wp, err)
+      if (.not. allocated(err)) call pot%compute(grid, sr, lr, uk, err, solvent, coupling)
+      if (allocated(err)) return
+      call weights_3d(grid%ngrid, grid%npts_k, solvent_mol%nat, w_sr, w_lr, w_k)
+      call acc%init(grid%ngrid)
+      call pot%compute_adjoint(grid, solvent, coupling, w_sr, w_lr, w_k, response, err, gradient=gradient, &
+         & grid_adjoint=acc)
+      if (allocated(err)) return
+      if (.not. response%next()) then
+         call fatal_error(err, "split-off adjoint pushed no potential adjoint")
+         return
+      end if
+      item = response%item()
+      select type (item)
+      type is (potential_adjoint_response_type)
+         w_phi = item%w_phi
+      class default
+         call fatal_error(err, "split-off adjoint pushed an item other than the potential adjoint")
+         return
+      end select
+      w_xyz = acc%w_xyz
+      w_w = acc%w_w
+   end subroutine split_off_adjoint
+
+   !> Ng-table checks of one EC tail multipole order
+   !>
+   !> @param[out] error  test failure
+   !> @param[in]  order  EC tail multipole order
+   subroutine tables_case(error, order)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      !> EC tail multipole order
+      integer, intent(in) :: order
+      !> FD tolerance; with dipoles the four-point round-off reaches 1.8e-9 (grows as h shrinks, also at
+      !> multipole_restraint 1e-3), against probe derivatives above 1e-4
+      real(wp) :: tol
       ! TODO: thread-count invariance of the fit on a grid spanning several blocks (1 vs several threads)
       type(moist_error), allocatable :: err
       type(structure_type) :: mol, solvent_mol, displaced
@@ -1020,6 +1164,8 @@ contains
       integer :: probe(3), a, c, s, ip, g, route
       call make_solute(mol)
       call set_shell(ec, mol%nat, 1.0_wp, 1.0_wp, 2.0_wp)
+      ec%multipole_order = order
+      tol = merge(5.0e-9_wp, 1.0e-9_wp, order >= 1)
       mol%charge = 0.5_wp
       call make_solvent(solvent_mol)
       call make_grid(grid, mol, err)
@@ -1071,14 +1217,14 @@ contains
             do s = 1, 4
                displaced = mol
                displaced%xyz(c, a) = displaced%xyz(c, a) + fd4_offsets(s)*h
-               call table_functional(displaced, grid, phi, solvent, w_sr, w_lr, w_k, val(s), err)
+               call table_functional(displaced, grid, phi, solvent, w_sr, w_lr, w_k, val(s), err, order)
                call check_moist_error(error, err)
                if (allocated(error)) return
             end do
             call fd4_scalar(val(1), val(2), val(3), val(4), h, fd, error)
             if (allocated(error)) return
             write (label, "(a, i0, a, i0)") "EC tables nuclear gradient atom ", a, " component ", c
-            call check_close(error, [gradient(c, a)], [fd], 1.0e-9_wp, trim(label))
+            call check_close(error, [gradient(c, a)], [fd], tol, trim(label))
             if (allocated(error)) return
             signal = max(signal, abs(fd))
          end do
@@ -1106,7 +1252,7 @@ contains
                   case default
                      moved%w(g) = moved%w(g) + fd4_offsets(s)*h
                   end select
-                  call table_functional(mol, moved, sampled, solvent, w_sr, w_lr, w_k, val(s), err)
+                  call table_functional(mol, moved, sampled, solvent, w_sr, w_lr, w_k, val(s), err, order)
                   call check_moist_error(error, err)
                   if (allocated(error)) return
                end do
@@ -1121,7 +1267,7 @@ contains
                   analytic = acc%w_w(g)
                end select
                write (label, "(a, i0, a, i0, a, i0)") "EC tables route ", route, " point ", g, " component ", c
-               call check_close(error, [analytic], [fd], 1.0e-9_wp, trim(label))
+               call check_close(error, [analytic], [fd], tol, trim(label))
                if (allocated(error)) return
                signal = max(signal, abs(fd))
             end do
@@ -1130,7 +1276,7 @@ contains
          call check(error, signal > 1.0e-4_wp, more=trim(label))
          if (allocated(error)) return
       end do
-   end subroutine check_tables
+   end subroutine tables_case
 
    !> Check refusals of stale fits, other grids, missing phase outputs and nonfinite settings
    !>
@@ -1224,5 +1370,365 @@ contains
       if (allocated(error)) return
       call check(error, err%message, "EC fit settings must be finite")
    end subroutine check_stale_guards
+
+   !> Fit charges and atomic dipoles through the term interface
+   !>
+   !> @param[in]  config  configured term with multipole_order 1
+   !> @param[in]  mol     structure
+   !> @param[in]  grid    volume samples
+   !> @param[in]  phi     host potential (ngrid)
+   !> @param[out] q       fitted charges (natom)
+   !> @param[out] p       fitted dipoles (3, natom)
+   !> @param[out] err     fit failure
+   subroutine fit_multipoles(config, mol, grid, phi, q, p, err)
+      !> Configured term
+      type(ec_charges_type), intent(in) :: config
+      !> Structure
+      type(structure_type), intent(in) :: mol
+      !> Volume samples
+      type(moist_math_grid_3d_cartesian_type), intent(in) :: grid
+      !> Host potential
+      real(wp), intent(in) :: phi(:)
+      !> Fitted charges
+      real(wp), allocatable, intent(out) :: q(:)
+      !> Fitted dipoles
+      real(wp), allocatable, intent(out) :: p(:, :)
+      !> Fit failure
+      type(moist_error), allocatable, intent(out) :: err
+      type(ec_charges_type) :: ec
+      type(coupling_type), target :: coupling
+      type(coupling_view_type) :: view
+      real(wp) :: dphi(3, grid%ngrid)
+      ec = config
+      dphi = 0.0_wp
+      call prepare(ec, mol, grid, phi, dphi, coupling, err, moist_phase_response)
+      if (allocated(err)) return
+      call coupling_make_view(coupling, 1, view)
+      call ec%tail_multipoles(view, q, p, err)
+      call coupling_close_view(coupling)
+      if (.not. allocated(err) .and. .not. allocated(p)) call fatal_error(err, "multipole fit returned no dipoles")
+   end subroutine fit_multipoles
+
+   !> Check the charge + atomic-dipole fit adjoints (potential, nuclei, grid points, volume weights)
+   subroutine check_multipole_adjoint(error)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      type(ec_charges_type) :: ec
+      call set_shell(ec, 3, 1.0_wp, 1.7_wp, 4.0_wp)
+      ec%multipole_order = 1
+      ec%multipole_restraint = 1.0e-3_wp
+      call multipole_adjoint_case(error, ec)
+      if (allocated(error)) return
+      ! Strong restraint toward off-fit references: derivatives of both block restraints matter
+      ec%multipole_restraint = 0.3_wp
+      ec%reference_charges = [0.4_wp, -0.2_wp, 0.3_wp]
+      call multipole_adjoint_case(error, ec)
+   end subroutine check_multipole_adjoint
+
+   !> Finite-difference check of one configured charge + dipole fit
+   !>
+   !> @param[out] error   test failure
+   !> @param[in]  config  configured term with multipole_order 1
+   subroutine multipole_adjoint_case(error, config)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      !> Configured term
+      type(ec_charges_type), intent(in) :: config
+      type(moist_error), allocatable :: err
+      type(structure_type) :: mol, displaced
+      type(moist_math_grid_3d_cartesian_type) :: grid, moved
+      type(ec_charges_type) :: ec
+      type(coupling_type), target :: coupling
+      type(coupling_view_type) :: view
+      type(response_type) :: response
+      type(volume_adjoint_type) :: acc
+      class(response_item_type), allocatable :: item
+      real(wp), allocatable :: phi(:), dphi(:, :), w_phi(:), returned(:), sampled(:), sampled_deriv(:, :), q(:), p(:, :)
+      real(wp), allocatable :: w_p(:, :)
+      !> Dipole adjoint weights
+      real(wp), parameter :: w_all(3, 3) = reshape([0.3_wp, -0.1_wp, 0.5_wp, -0.6_wp, 0.2_wp, 0.15_wp, &
+         & 0.05_wp, 0.4_wp, -0.25_wp], [3, 3])
+      real(wp) :: w_q(3), gradient(3, 3), val(4), analytic, fd
+      real(wp), parameter :: h = 1.0e-4_wp
+      character(len=80) :: label
+      integer :: i, j, kind, s
+      call fixture(mol, grid)
+      call host_field(grid, phi, dphi)
+      ec = config
+      call prepare(ec, mol, grid, phi, dphi, coupling, err)
+      call acc%init(grid%ngrid)
+      w_phi = 0.02_wp*grid%xyz(2, :)
+      w_q = [0.7_wp, -0.4_wp, 0.2_wp]
+      w_p = w_all
+      gradient = 0.0_wp
+      call coupling_make_view(coupling, 1, view)
+      if (.not. allocated(err)) call ec%tail_charges(view, q, err)
+      if (.not. allocated(err)) call ec%accumulate_adjoint(grid, view, w_phi, w_q, response, err, acc, gradient, w_p)
+      call coupling_close_view(coupling)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      call check(error, response%next())
+      if (allocated(error)) return
+      item = response%item()
+      select type (item)
+      type is (potential_adjoint_response_type)
+         returned = item%w_phi
+      class default
+         call check(error, .false., more="EC returned a charge adjoint instead of a potential adjoint")
+         return
+      end select
+      ! Routes: 1 potential, 2 nuclei, 3 grid points, 4 volume weights
+      do kind = 1, 4
+         do i = 1, 3
+            do j = 1, 3
+               if ((kind == 1 .or. kind == 4) .and. j > 1) cycle
+               do s = 1, 4
+                  displaced = mol
+                  moved = grid
+                  sampled = phi
+                  select case (kind)
+                  case (1)
+                     sampled(i + 1) = sampled(i + 1) + fd4_offsets(s)*h
+                  case (2)
+                     displaced%xyz(j, i) = displaced%xyz(j, i) + fd4_offsets(s)*h
+                  case (3)
+                     moved%xyz(j, i + 1) = moved%xyz(j, i + 1) + fd4_offsets(s)*h
+                     call host_field(moved, sampled, sampled_deriv)
+                  case default
+                     moved%w(i + 1) = moved%w(i + 1) + fd4_offsets(s)*h
+                  end select
+                  call fit_multipoles(config, displaced, moved, sampled, q, p, err)
+                  call check_moist_error(error, err)
+                  if (allocated(error)) return
+                  val(s) = dot_product(w_phi, sampled) + dot_product(w_q, q) + sum(w_p*p)
+               end do
+               call fd4_scalar(val(1), val(2), val(3), val(4), h, fd, error)
+               if (allocated(error)) return
+               select case (kind)
+               case (1)
+                  analytic = returned(i + 1)
+               case (2)
+                  analytic = gradient(j, i)
+               case (3)
+                  analytic = acc%w_xyz(j, i + 1)
+               case default
+                  analytic = acc%w_w(i + 1)
+               end select
+               write (label, "(a, i0, a, i0, a, i0, a, i0)") "EC multipole adjoint order ", config%multipole_order, &
+                  & " route ", kind, " index ", i, " component ", j
+               call check_close(error, [analytic], [fd], 1.0e-8_wp, trim(label))
+               if (allocated(error)) return
+            end do
+         end do
+      end do
+   end subroutine multipole_adjoint_case
+
+   !> Multipole defaults, refusals and labels
+   !>
+   !> - Defaults: multipole_order 1 (charges + dipoles), multipole_restraint 1e-7
+   !> - multipole_order outside 0..1
+   !> - Nonpositive or nonfinite multipole_restraint at order 1
+   !> - Charge bounds and thresholds at order 1
+   !> - Site-table labels of both orders
+   subroutine check_multipole_guards(error)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      type(moist_error), allocatable :: err
+      type(structure_type) :: mol
+      type(moist_math_grid_3d_cartesian_type) :: grid
+      type(ec_charges_type) :: ec, fresh
+      integer, parameter :: orders(2) = [-1, 2]
+      character(len=*), parameter :: labels(0:1) = [character(len=16) :: "EC", "EC+dipoles"]
+      real(wp) :: restraints(3)
+      integer :: i, order
+      call check(error, fresh%multipole_order == 1 .and. fresh%multipole_restraint == 1.0e-7_wp, &
+         & more="EC multipole defaults changed")
+      if (allocated(error)) return
+      call check(error, trim(fresh%charge_label()) == "EC+dipoles", more="default EC label changed")
+      if (allocated(error)) return
+      call fixture(mol, grid)
+      call set_shell(ec, mol%nat, 1.0_wp, 1.0_wp)
+      do i = 1, size(orders)
+         ec%multipole_order = orders(i)
+         call ec%update(mol, err)
+         call check(error, allocated(err), more="EC accepted an invalid multipole_order")
+         if (allocated(error)) return
+         call check(error, index(err%message, "multipole_order must be") > 0, more=err%message)
+         if (allocated(error)) return
+         deallocate (err)
+      end do
+      ec%multipole_order = 1
+      restraints = [0.0_wp, -1.0e-7_wp, ieee_value(1.0_wp, ieee_quiet_nan)]
+      do i = 1, size(restraints)
+         ec%multipole_restraint = restraints(i)
+         call ec%update(mol, err)
+         call check(error, allocated(err), more="EC accepted an invalid multipole_restraint")
+         if (allocated(error)) return
+         call check(error, index(err%message, "multipole_restraint") > 0, more=err%message)
+         if (allocated(error)) return
+         deallocate (err)
+      end do
+      ec%multipole_restraint = 1.0e-7_wp
+      do i = 1, 3
+         select case (i)
+         case (1)
+            ec%lower_bounds = [-1.0_wp, -1.0_wp, -1.0_wp]
+         case (2)
+            ec%upper_bounds = [1.0_wp, 1.0_wp, 1.0_wp]
+         case default
+            ec%charge_thresholds = [0.1_wp, 0.1_wp, 0.1_wp]
+         end select
+         call ec%update(mol, err)
+         call check(error, allocated(err), more="EC multipole fit accepted charge bounds or thresholds")
+         if (allocated(error)) return
+         call check(error, index(err%message, "no charge bounds") > 0, more=err%message)
+         if (allocated(error)) return
+         deallocate (err)
+         if (allocated(ec%lower_bounds)) deallocate (ec%lower_bounds)
+         if (allocated(ec%upper_bounds)) deallocate (ec%upper_bounds)
+         if (allocated(ec%charge_thresholds)) deallocate (ec%charge_thresholds)
+      end do
+      do order = 0, 1
+         ec%multipole_order = order
+         call ec%update(mol, err)
+         call check_moist_error(error, err)
+         if (allocated(error)) return
+         call check(error, trim(ec%charge_label()) == trim(labels(order)), more="EC label of order "//labels(order))
+         if (allocated(error)) return
+      end do
+   end subroutine check_multipole_guards
+
+   !> Primal checks of the charge + atomic-dipole fit
+   !>
+   !> - Exact recovery of the charges and dipoles of a representable field
+   !> - Exact total charge under a strong restraint toward off-sum references and an unrepresentable field
+   !> - Rotation: charges invariant, dipoles rotate; volume-weight scale: no change
+   !> - One atom: charge = total charge, dipole recovered
+   subroutine check_multipole_recovery(error)
+      !> Test error
+      type(error_type), allocatable, intent(out) :: error
+      type(moist_error), allocatable :: err
+      type(structure_type) :: mol, turned, single
+      type(moist_math_grid_3d_cartesian_type) :: grid, rotated, scaled
+      type(ec_charges_type) :: ec
+      real(wp), allocatable :: phi(:), dphi(:, :), q(:), p(:, :), q2(:), p2(:, :)
+      real(wp), parameter :: q_true(3) = [0.6_wp, -0.3_wp, 0.2_wp]
+      real(wp), parameter :: p_true(3, 3) = reshape([0.21_wp, -0.13_wp, 0.08_wp, -0.04_wp, 0.17_wp, -0.22_wp, &
+         & 0.12_wp, 0.05_wp, 0.19_wp], [3, 3])
+      real(wp), parameter :: p_one(3) = [0.15_wp, -0.25_wp, 0.1_wp]
+      real(wp) :: rot(3, 3), axis(3), c, s
+      call make_solute(mol)
+      mol%charge = sum(q_true)
+      call lattice(grid)
+      call set_shell(ec, mol%nat, 1.0_wp, 1.0_wp)
+      ec%multipole_order = 1
+      ec%multipole_restraint = 1.0e-12_wp
+      call multipole_field(mol%xyz, q_true, p_true, grid%xyz, phi)
+      call fit_multipoles(ec, mol, grid, phi, q, p, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      call check_close(error, q, q_true, 1.0e-8_wp, "recovered tail charges")
+      if (allocated(error)) return
+      call check_close(error, reshape(p, [9]), reshape(p_true, [9]), 1.0e-8_wp, "recovered tail dipoles")
+      if (allocated(error)) return
+
+      ec%multipole_restraint = 0.3_wp
+      ec%reference_charges = [0.4_wp, -0.2_wp, 0.3_wp]
+      call host_field(grid, phi, dphi)
+      call fit_multipoles(ec, mol, grid, phi, q, p, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      call check(error, abs(sum(q) - mol%charge) < 1.0e-12_wp, more="multipole fit lost the total charge")
+      if (allocated(error)) return
+
+      axis = [1.0_wp, 2.0_wp, 2.0_wp]/3.0_wp
+      c = cos(0.7_wp)
+      s = sin(0.7_wp)
+      rot = reshape([c + axis(1)**2*(1 - c), axis(2)*axis(1)*(1 - c) + axis(3)*s, axis(3)*axis(1)*(1 - c) - axis(2)*s, &
+         & axis(1)*axis(2)*(1 - c) - axis(3)*s, c + axis(2)**2*(1 - c), axis(3)*axis(2)*(1 - c) + axis(1)*s, &
+         & axis(1)*axis(3)*(1 - c) + axis(2)*s, axis(2)*axis(3)*(1 - c) - axis(1)*s, c + axis(3)**2*(1 - c)], [3, 3])
+      turned = mol
+      turned%xyz = matmul(rot, mol%xyz)
+      rotated = grid
+      rotated%xyz = matmul(rot, grid%xyz)
+      call fit_multipoles(ec, turned, rotated, phi, q2, p2, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      call check_close(error, q2, q, 1.0e-10_wp, "tail charges after a rotation")
+      if (allocated(error)) return
+      call check_close(error, reshape(p2, [9]), reshape(matmul(rot, p), [9]), 1.0e-10_wp, &
+         & "tail dipoles after a rotation")
+      if (allocated(error)) return
+      scaled = grid
+      scaled%w = 3.7_wp*grid%w
+      call fit_multipoles(ec, mol, scaled, phi, q2, p2, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      call check_close(error, [q2, reshape(p2, [9])], [q, reshape(p, [9])], 1.0e-12_wp, "scaled volume weights")
+      if (allocated(error)) return
+
+      call new(single, [8], reshape([0.3_wp, -0.2_wp, 0.1_wp], [3, 1]))
+      single%charge = -0.4_wp
+      call set_shell(ec, 1, 1.0_wp, 1.0_wp)
+      ec%multipole_order = 1
+      deallocate (ec%reference_charges)
+      ec%multipole_restraint = 1.0e-12_wp
+      call multipole_field(single%xyz, [single%charge], reshape(p_one, [3, 1]), grid%xyz, phi)
+      call fit_multipoles(ec, single, grid, phi, q, p, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      call check_close(error, [q(1), p(:, 1)], [single%charge, p_one], 1.0e-8_wp, "one-atom charge and dipole")
+   end subroutine check_multipole_recovery
+
+   !> Uniform lattice of 9**3 points, 1.2 bohr apart, off the atoms, unit volume weights
+   !>
+   !> @param[out] grid  volume samples
+   subroutine lattice(grid)
+      !> Volume samples
+      type(moist_math_grid_3d_cartesian_type), intent(out) :: grid
+      integer :: i, j, k, g
+      grid%ngrid = 9**3
+      allocate (grid%xyz(3, grid%ngrid), grid%w(grid%ngrid))
+      g = 0
+      do k = -4, 4
+         do j = -4, 4
+            do i = -4, 4
+               g = g + 1
+               grid%xyz(:, g) = 1.2_wp*[i, j, k] + [0.37_wp, 0.21_wp, 0.13_wp]
+            end do
+         end do
+      end do
+      grid%w = 1.0_wp
+   end subroutine lattice
+
+   !> Potential of point charges and point dipoles, sum_a q_a/d + p_a.d/d**3
+   !>
+   !> @param[in]  xyz  sites, bohr (3, natom)
+   !> @param[in]  q    charges (natom)
+   !> @param[in]  p    dipoles (3, natom)
+   !> @param[in]  x    points, bohr (3, n)
+   !> @param[out] phi  potential (n)
+   subroutine multipole_field(xyz, q, p, x, phi)
+      !> Sites
+      real(wp), intent(in) :: xyz(:, :)
+      !> Charges
+      real(wp), intent(in) :: q(:)
+      !> Dipoles
+      real(wp), intent(in) :: p(:, :)
+      !> Points
+      real(wp), intent(in) :: x(:, :)
+      !> Potential
+      real(wp), allocatable, intent(out) :: phi(:)
+      real(wp) :: d(3), r
+      integer :: g, a
+      allocate (phi(size(x, 2)), source=0.0_wp)
+      do g = 1, size(x, 2)
+         do a = 1, size(q)
+            d = x(:, g) - xyz(:, a)
+            r = norm2(d)
+            phi(g) = phi(g) + q(a)/r + dot_product(p(:, a), d)/r**3
+         end do
+      end do
+   end subroutine multipole_field
 
 end module test_moz_potential_ec

@@ -474,7 +474,8 @@ contains
    !> @param[out]    error         never set
    !> @param[in,out] grid_adjoint  optional volume adjoint accumulator; untouched
    !> @param[in,out] gradient      optional explicit nuclear gradient, Hartree/bohr (3, natom)
-   subroutine solvent_charges_adjoint_3d(self, grid, view, w_phi, w_qinf, response, error, grid_adjoint, gradient)
+   subroutine solvent_charges_adjoint_3d(self, grid, view, w_phi, w_qinf, response, error, grid_adjoint, gradient, &
+         & w_pinf)
       !> Term
       class(solvent_charges_type), intent(inout) :: self
       !> Volume grid
@@ -493,6 +494,8 @@ contains
       type(volume_adjoint_type), intent(inout), optional :: grid_adjoint
       !> Optional explicit nuclear gradient, Hartree/bohr (3, natom)
       real(wp), intent(inout), optional :: gradient(:, :)
+      !> Optional adjoint of the tail point dipoles, (3, natom); absent when the side has none
+      real(wp), intent(in), optional :: w_pinf(:, :)
    end subroutine solvent_charges_adjoint_3d
 
    !> Leave radial adjoints unchanged; solvent-model charges independent of geometry and host data
@@ -532,7 +535,8 @@ contains
    !> @param[out]    error         never set
    !> @param[in,out] grid_adjoint  optional volume adjoint accumulator; untouched
    !> @param[in,out] gradient      optional explicit nuclear gradient, Hartree/bohr (3, natom)
-   subroutine solvent_model_charges_adjoint_3d(self, grid, view, w_phi, w_qinf, response, error, grid_adjoint, gradient)
+   subroutine solvent_model_charges_adjoint_3d(self, grid, view, w_phi, w_qinf, response, error, &
+         & grid_adjoint, gradient, w_pinf)
       !> Term
       class(solvent_model_charges_type), intent(inout) :: self
       !> Volume grid
@@ -551,6 +555,8 @@ contains
       type(volume_adjoint_type), intent(inout), optional :: grid_adjoint
       !> Optional explicit nuclear gradient, Hartree/bohr (3, natom)
       real(wp), intent(inout), optional :: gradient(:, :)
+      !> Optional adjoint of the tail point dipoles, (3, natom); absent when the side has none
+      real(wp), intent(in), optional :: w_pinf(:, :)
    end subroutine solvent_model_charges_adjoint_3d
 
 end module moist_model_moz_potential_electrostatic_solvent

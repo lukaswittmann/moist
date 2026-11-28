@@ -228,8 +228,8 @@ contains
       class(coupling_type), intent(inout), target, optional :: coupling
       !> Scoped view of a host-data term and the unbound view handed to parameter terms
       type(coupling_view_type) :: view, unbound
-      real(wp), allocatable :: q_term(:)
-      integer :: i
+      real(wp), allocatable :: q_term(:), p_term(:, :)
+      integer :: i, a
       call self%require_updated(error)
       if (allocated(error)) return
       sites%natom = self%nat
@@ -247,10 +247,10 @@ contains
                   return
                end if
                call coupling_make_view(coupling, i, view)
-               call term%tail_charges(view, q_term, error)
+               call term%tail_multipoles(view, q_term, p_term, error)
                call coupling_close_view(coupling)
             else
-               call term%tail_charges(unbound, q_term, error)
+               call term%tail_multipoles(unbound, q_term, p_term, error)
             end if
             if (allocated(error)) return
             if (.not. allocated(q_term)) then
@@ -264,6 +264,18 @@ contains
             end if
             where (self%charge_owner == i) sites%q = q_term
             deallocate (q_term)
+            if (allocated(p_term)) then
+               if (any(shape(p_term) /= [3, self%nat])) then
+                  call fatal_error(error, "Tail dipoles of potential term '"//trim(term%name())// &
+                     & "' do not match the atoms of its side")
+                  return
+               end if
+               if (.not. allocated(sites%p)) allocate (sites%p(3, self%nat), source=0.0_wp)
+               do a = 1, self%nat
+                  if (self%charge_owner(a) == i) sites%p(:, a) = p_term(:, a)
+               end do
+               deallocate (p_term)
+            end if
          end associate
       end do
       sites%q = sites%q - self%charge_shift

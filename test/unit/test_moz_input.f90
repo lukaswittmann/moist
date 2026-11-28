@@ -857,13 +857,16 @@ contains
       call input%init_defaults()
       call check(error, input%potential%ec%inner_scale == 1.0_wp &
          & .and. input%potential%ec%outer_distance == 5.0_wp .and. input%potential%ec%switch_width == 1.0_wp &
-         & .and. input%potential%ec%restraint_strength == 1.0e-4_wp, more="EC defaults differ from the EC term")
+         & .and. input%potential%ec%restraint_strength == 1.0e-4_wp &
+         & .and. input%potential%ec%multipole_order == 1 .and. input%potential%ec%multipole_restraint == 1.0e-7_wp, &
+         & more="EC defaults differ from the EC term")
       if (allocated(error)) return
       open (newunit=unit, file=path, status="replace", action="write", iostat=stat)
       call check(error, stat, 0)
       if (allocated(error)) return
       write (unit, "(a)") "[potential]", 'charges = "ec"', "[potential.ec]", "inner_scale = 1.5", &
-         & "outer_distance = 3.5", "switch_width = 0.5", "restraint_strength = -1.0", "charge_penalty = 0.2"
+         & "outer_distance = 3.5", "switch_width = 0.5", "restraint_strength = -1.0", "charge_penalty = 0.2", &
+         & "multipole_order = 0", "multipole_restraint = 2.5e-6"
       close (unit)
       call input%read_file(path, err, strict=.true.)
       if (.not. allocated(err)) call input%write_file(path, err)
@@ -874,7 +877,9 @@ contains
       call check(error, input%potential%ec%inner_scale == 1.5_wp &
          & .and. input%potential%ec%outer_distance == 3.5_wp .and. input%potential%ec%switch_width == 0.5_wp &
          & .and. input%potential%ec%restraint_strength == -1.0_wp &
-         & .and. input%potential%ec%charge_penalty == 0.2_wp, more="EC fit settings not read")
+         & .and. input%potential%ec%charge_penalty == 0.2_wp &
+         & .and. input%potential%ec%multipole_order == 0 .and. input%potential%ec%multipole_restraint == 2.5e-6_wp, &
+         & more="EC fit settings not read")
       if (allocated(error)) return
 
       ! The negative restraint reaches the EC term, which refuses it at update
