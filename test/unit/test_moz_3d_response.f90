@@ -1216,7 +1216,9 @@ contains
    !> molecular point membership and k lattice stay
    !> fixed, with both reference owners tested. The EC case adds the host's
    !> fixed-point contraction of a geometry-dependent analytic potential.
-   !> Molecular cases use a smaller grid, one deformation and one FD step
+   !> Molecular cases use a smaller grid, one deformation and one FD step.
+   !> EC multipole tails (ec_order > 0) check PC+ only, with one deformation and one FD step: the
+   !> corrections and the translation do not touch the multipole terms and are covered by the charge-only case
    subroutine gradient_case(kind, mode, error, drism, ec_order)
       integer, intent(in) :: kind, mode
       type(error_type), allocatable, intent(out) :: error
@@ -1240,8 +1242,8 @@ contains
       real(wp), allocatable :: grad(:, :), delta(:, :), phi(:), spatial(:, :), host_delta(:), wphi(:)
       real(wp), allocatable :: q(:), dq(:), wq(:)
       real(wp) :: e0, e1, ep, em, dot, fd, eps, max_error
-      integer :: ic, ref, nref, direction, istep, nstep, ndirection, fd_evaluations, nrad, degree
-      logical :: compact
+      integer :: ic, ic0, ref, nref, direction, istep, nstep, ndirection, fd_evaluations, nrad, degree
+      logical :: compact, multipole
 
       call new_context(ctx, nthreads=2, verbosity=0)
       max_error = 0.0_wp
@@ -1249,12 +1251,15 @@ contains
       nref = 1
       if (kind == 2) nref = 2
       compact = kind == 2 .and. mode == 3
-      nstep = merge(1, size(steps), compact)
-      ndirection = merge(1, 2, compact)
+      multipole = .false.
+      if (present(ec_order)) multipole = ec_order > 0
+      nstep = merge(1, size(steps), compact .or. multipole)
+      ndirection = merge(1, 2, compact .or. multipole)
+      ic0 = merge(size(corrections), 1, multipole)
       nrad = merge(18, 36, compact)
       degree = merge(7, 11, compact)
       do ref = 1, nref
-         do ic = 1, size(corrections)
+         do ic = ic0, size(corrections)
             if (kind == 2) then
                write (output_unit, "(a,i0,a,a)") "  Molecular gradient reference=", ref, &
                   & " correction=", trim(corrections(ic))
