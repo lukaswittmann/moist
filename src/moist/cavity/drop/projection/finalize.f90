@@ -2,8 +2,9 @@
 !>
 !>   1. dedupe within the anchor's run (`branch_weight%sep_cut`)
 !>   2. CP Jacobian scaling `cpjac` and gate
-!>      `w_f = f_crit * f_foc * f_hor * f_reach` (times the optional
-!>      prune switch) per point, from Newton's final jet ([[point_gate]])
+!>      `g = f_crit * f_foc * f_hor * f_reach`, pruned to `g * P(g)` with the
+!>      optional prune switch `P`, per point, from Newton's final jet
+!>      ([[point_gate]])
 !>   3. branches: the unique points in canonical order (coordinates,
 !>      `tie_tol = 1e-8`)
 !>   4. branch weights over the branches, from their objectives and gates, see
@@ -129,7 +130,7 @@ contains
    !> @param[in]    f_crit        Gradient-norm switch
    !> @param[in]    f_foc         Focal switch on the focal margin `beta_min(B)/phi_alpha`
    !> @param[in]    f_hor         Horizon switch on the signed `n_surf . n_sph`
-   !> @param[in]    f_wleb        Prune switch, read when `cfg%wleb_prune`
+   !> @param[in]    f_wleb        Prune switch of the gate, read when `cfg%wleb_prune`
    !> @param[in]    f_reach       Reach gate on the projection distance
    !> @param[in]    branch_weight Branch weight model and branch separation
    !> @param[inout] rows          Per-thread row buffer
@@ -291,8 +292,9 @@ contains
    !> for a just-accepted point to decide how far it must look, the finalize
    !> for the weights
    !>
-   !> - `gate = f_crit * f_foc * f_hor * f_reach`, times the prune
-   !>   switch of the geometric weight when `cfg%wleb_prune`
+   !> - `g = f_crit * f_foc * f_hor * f_reach`; with `cfg%wleb_prune` the
+   !>   gate is `g * P(g)`, `P` the prune switch, so it reaches zero at the
+   !>   switch's off-edge instead of at the edges of its factors
    !> - an anchor below the switching cut has every gate closed
    !>
    !> @param[in]  cfg       Finalize settings
@@ -303,7 +305,7 @@ contains
    !> @param[in]  f_crit    Gradient-norm switch
    !> @param[in]  f_foc     Focal switch
    !> @param[in]  f_hor     Horizon switch
-   !> @param[in]  f_wleb    Prune switch
+   !> @param[in]  f_wleb    Prune switch of the gate
    !> @param[in]  f_reach   Reach gate on the projection distance
    !> @param[out] jac       Area scaling, 1 under a closed gate
    !> @param[out] gate      Gate
@@ -337,9 +339,8 @@ contains
          v = batch%x(:, j) - anchor%xyz
          gate = gate*f_reach%f0(sqrt(dot_product(v, v)))
       end if
-      ! The prune switch of the geometric weight is part of the gate, so a
-      ! pruned branch gives its share back before it is cut
-      if (cfg%wleb_prune) gate = gate*f_wleb%f0(abs(anchor%wleb*jac))
+      ! The prune switch acts on the gate itself
+      if (cfg%wleb_prune) gate = gate*f_wleb%f0(gate)
    end subroutine point_gate
 
    !> Grow the finalize scratch to `n` columns

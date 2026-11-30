@@ -314,7 +314,7 @@ contains
             !* ------------------------ Reach channel (owner) ------------------------- *!
             ! The reach gate moves with the anchor at a fixed projected point
             if (abs(eff%branch_gate_adj(igrid)) > seed_weight_tol) then
-               reach_coef = eff%branch_gate_adj(igrid)*state%wleb_prune_f0*state%f_crit0*state%f_foc_f0 &
+               reach_coef = eff%branch_gate_adj(igrid)*state%gate_prune_scale*state%f_crit0*state%f_foc_f0 &
                             *state%f_hor_f0
                tile_grad(:, owner_idx) = tile_grad(:, owner_idx) + reach_coef*reach_da
             end if
@@ -357,6 +357,7 @@ contains
                end if
             end do
             if (have_switch) then
+               if (allocated(self%anchor%prune_slope)) w_switch = w_switch*self%anchor%prune_slope(ia)
                call self%iswig%add_f1_rA(anchor, owner_idx, self%anchor%xi0(ia), w_switch, &
                                          iswig_work, tile_grad)
                ! f_anchor turns with the anchor as well

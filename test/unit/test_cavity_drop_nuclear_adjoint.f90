@@ -31,6 +31,7 @@ module test_cavity_drop_nuclear_adjoint
    use test_helpers, only: get_test_cross, fd6_offsets, get_test_cube, nudge_structure, get_test_forward_pair, &
                            get_test_sibling_gate
    use moist_cavity_drop, only: cavity_type_drop, new_cavity_drop
+   use test_cavity_drop_fd, only: set_gate_prune_band
    use moist_cavity_drop_tile, only: surface_tile_width
    use moist_cavity_drop_lsf_svdw, only: moist_cavity_drop_lsf_svdw_type
    use moist_cavity_drop_lsf_base, only: moist_cavity_drop_lsf_type
@@ -129,6 +130,8 @@ contains
                   new_unittest("all_channels", test_all_channels), &
                   new_unittest("single_channels", test_single_channels), &
                   new_unittest("branching_channels", test_branching_channels), &
+                  new_unittest("pruned_channels", test_pruned_channels), &
+                  new_unittest("pruned_gate_channels", test_pruned_gate_channels), &
                   new_unittest("branching_xi_fd", test_branching_xi_fd), &
                   new_unittest("branching_f_fd", test_branching_f_fd), &
                   new_unittest("reach_gate_channels", test_reach_gate_channels), &
@@ -157,6 +160,61 @@ contains
                            "all channels", .false., error)
 
    end subroutine test_all_channels
+
+   !> Every channel again, with the prune switch on the anchor weight and the
+   !> gate; [[run_equivalence]] asserts that anchors are attenuated
+   !>
+   !> @param[out] error Error handle
+   subroutine test_pruned_channels(error)
+      !> Error handle
+      type(error_type), allocatable, intent(out) :: error
+
+      call run_equivalence([CH_XI, CH_F, CH_A, CH_W, CH_XYZ, CH_N, CH_K1, CH_K2], &
+                           "pruned channels", .false., error, prune_level=5)
+
+   end subroutine test_pruned_channels
+
+   !> Every channel with the gate prune reaching the partly open gates
+   !>
+   !> - the gate band spans the gate range, so a partly open gate is pruned
+   !>   and gives its share back to its siblings; the band of a level misses
+   !>   the gates
+   !> - sibling-gate fixture (gate inside a branch group) and reach-gate
+   !>   fixture (reach factor of the gate in its band)
+   !>
+   !> @param[out] error Error handle
+   subroutine test_pruned_gate_channels(error)
+      !> Error handle
+      type(error_type), allocatable, intent(out) :: error
+
+      real(wp), parameter :: GATE_BAND(2) = [1.0E-10_wp, 1.0_wp]
+      type(structure_type) :: mol
+      type(cavity_type_drop), allocatable :: cavity
+      type(moist_context_type), target :: ctx
+      integer :: n_gated
+
+      call get_test_sibling_gate(mol)
+      call build_switch_fixture(cavity, ctx, mol, 1.5_wp, 0.2_wp, error, gate_band=GATE_BAND)
+      if (allocated(error)) return
+      if (.not. sibling_gate_response(cavity) > 1.0e-2_wp) then
+         call test_failed(error, "pruned fixture has no partly open row that moves a sibling weight")
+         return
+      end if
+      call compare_paths(cavity, [CH_XI, CH_F, CH_A, CH_W, CH_XYZ, CH_N, CH_K1, CH_K2], "pruned sibling gate", error)
+      if (allocated(error)) return
+
+      call get_test_cube(2.5093779394_wp, mol)
+      call build_switch_fixture(cavity, ctx, mol, 5.5_wp, 0.2_wp, error, reach_on=0.2_wp, reach_off=1.2_wp, &
+                                gate_band=GATE_BAND)
+      if (allocated(error)) return
+      n_gated = count(cavity%w_f0(1:cavity%ngrid) > 0.0_wp .and. cavity%w_f0(1:cavity%ngrid) < 1.0_wp)
+      if (n_gated == 0) then
+         call test_failed(error, "pruned fixture has no partly open gate")
+         return
+      end if
+      call compare_paths(cavity, [CH_XI, CH_F, CH_A, CH_W, CH_XYZ, CH_N, CH_K1, CH_K2], "pruned reach gate", error)
+
+   end subroutine test_pruned_gate_channels
 
    !> Every channel again, on a geometry whose anchors branch
    !>
@@ -971,7 +1029,9 @@ contains
    !> @param[in]  label      Human-readable channel description
    !> @param[in]  branching  Use the branching fixture and require it to branch
    !> @param[out] error      Error handle
-   subroutine run_equivalence(channels, label, branching, error)
+   !> @param[in]  prune_level Prune level of the fixture, then required to attenuate
+   !>                        an anchor (default: the fixture's own)
+   subroutine run_equivalence(channels, label, branching, error, prune_level)
       !> Channel identifiers to populate
       integer, intent(in) :: channels(:)
       !> Human-readable channel description
@@ -980,14 +1040,26 @@ contains
       logical, intent(in) :: branching
       !> Error handle
       type(error_type), allocatable, intent(out) :: error
+      !> Prune level of the fixture
+      integer, intent(in), optional :: prune_level
 
       type(cavity_type_drop), allocatable :: cavity
       type(moist_context_type), target :: ctx
       !> Grid extent
       integer :: ngrid
 
-      call build_fixture(cavity, ctx, branching, error)
+      call build_fixture(cavity, ctx, branching, error, prune_level)
       if (allocated(error)) return
+
+      ! A pruned fixture must attenuate a surviving anchor, else the prune
+      ! slope of the iSwiG channel goes untested
+      if (present(prune_level)) then
+         call check(error, allocated(cavity%anchor%prune_slope), "pruned fixture has no prune slope")
+         if (allocated(error)) return
+         call check(error, any(cavity%anchor%prune_slope(1:cavity%anchor%ngrid) /= 1.0_wp), &
+                    "pruned fixture attenuates no anchor")
+         if (allocated(error)) return
+      end if
 
       ngrid = cavity%ngrid
 
@@ -1530,13 +1602,16 @@ contains
    !> @param[out]   error   Error handle
    !> @param[in]    reach_on  Open edge of the reach gate (default: the library's)
    !> @param[in]    reach_off Closed edge of the reach gate (default: the library's)
-   subroutine build_switch_fixture(cavity, ctx, mol, blend_k, dpdist, error, reach_on, reach_off)
+   !> @param[in]    gate_band Prune band of the gate, with the anchors at prune level 1
+   !>                         (default: no prune)
+   subroutine build_switch_fixture(cavity, ctx, mol, blend_k, dpdist, error, reach_on, reach_off, gate_band)
       type(cavity_type_drop), allocatable, intent(out) :: cavity
       type(moist_context_type), target, intent(inout) :: ctx
       type(structure_type), intent(in) :: mol
       real(wp), intent(in) :: blend_k, dpdist
       type(error_type), allocatable, intent(out) :: error
       real(wp), intent(in), optional :: reach_on, reach_off
+      real(wp), intent(in), optional :: gate_band(2)
 
       type(moist_cavity_drop_lsf_svdw_type) :: svdw_template
       type(moist_cavity_drop_parameters_type) :: param
@@ -1548,10 +1623,15 @@ contains
                                                 do_fine=.true.)
       if (present(reach_on)) param%branch%reach_on = reach_on
       if (present(reach_off)) param%branch%reach_off = reach_off
+      if (present(gate_band)) param%wleb_prune_level = 1
       call svdw_template%new(param=moist_cavity_drop_lsf_svdw_param_type(blend_k=blend_k, blend_3b=3.0_wp))
       allocate (cavity)
       call new_cavity_drop(cavity, radius_model=default_cpcm_radii(), lsf_model=svdw_template, &
                            error=cav_error, param=param, ctx=ctx)
+      if (.not. allocated(cav_error) .and. present(gate_band)) then
+         call set_gate_prune_band(cavity, gate_band, error)
+         if (allocated(error)) return
+      end if
       if (.not. allocated(cav_error)) call cavity%update(mol, error=cav_error)
       if (allocated(cav_error)) call test_failed(error, "failed to build cavity: "//cav_error%message)
    end subroutine build_switch_fixture
@@ -1754,7 +1834,8 @@ contains
    !> @param[inout] ctx        Run context borrowed by the cavity
    !> @param[in]    branching  Build the branching variant
    !> @param[out]   error      Error handle
-   subroutine build_fixture(cavity, ctx, branching, error)
+   !> @param[in]    prune_level Prune level (default: the variant's own)
+   subroutine build_fixture(cavity, ctx, branching, error, prune_level)
       !> Constructed cavity
       type(cavity_type_drop), allocatable, intent(out) :: cavity
       !> Run context borrowed by the cavity; must outlive it
@@ -1763,11 +1844,13 @@ contains
       logical, intent(in) :: branching
       !> Error handle
       type(error_type), allocatable, intent(out) :: error
+      !> Prune level
+      integer, intent(in), optional :: prune_level
 
       type(structure_type) :: mol
 
       call fixture_geometry(branching, mol)
-      call build_cavity(cavity, ctx, mol, branching, error)
+      call build_cavity(cavity, ctx, mol, branching, error, prune_level)
 
    end subroutine build_fixture
 
@@ -1811,7 +1894,8 @@ contains
    !> @param[in]    mol        Structure to build on
    !> @param[in]    branching  Use the branching configuration
    !> @param[out]   error      Error handle
-   subroutine build_cavity(cavity, ctx, mol, branching, error)
+   !> @param[in]    prune_level Prune level (default: the variant's own)
+   subroutine build_cavity(cavity, ctx, mol, branching, error, prune_level)
       !> Constructed cavity
       type(cavity_type_drop), allocatable, intent(out) :: cavity
       !> Run context borrowed by the cavity; must outlive it
@@ -1822,6 +1906,8 @@ contains
       logical, intent(in) :: branching
       !> Error handle
       type(error_type), allocatable, intent(out) :: error
+      !> Prune level
+      integer, intent(in), optional :: prune_level
 
       real(wp), allocatable :: radii(:)
       type(mctc_error), allocatable :: cav_error
@@ -1831,7 +1917,7 @@ contains
       type(moist_cavity_drop_parameters_type) :: param
 
       nleb_loc = NUM_LEB
-      prune_loc = 4
+      prune_loc = 0
       gamma_loc = gamma
       blend_k_loc = k
       proj_level_loc = PROJ_LEVEL
@@ -1840,8 +1926,8 @@ contains
          blend_k_loc = 1.0_wp
          gamma_loc = 1.0_wp
          nleb_loc = 110
-         prune_loc = 0
       end if
+      if (present(prune_level)) prune_loc = prune_level
 
       call fill_legacy_radii(mol, radii, error)
       if (allocated(error)) return

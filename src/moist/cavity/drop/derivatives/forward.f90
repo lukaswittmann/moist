@@ -168,6 +168,8 @@ contains
       real(wp), allocatable :: branch_weights(:), branch_dweights(:, :)
       !> Reach-gate partial of a row in the anchor, and the rest of its gate
       real(wp) :: reach_da(3), gate_rest
+      !> iSwiG weight of the row: branch weight, times the anchor prune slope
+      real(wp) :: w_switch
 
       ! Thread-local switching-gradient scratch
       type(iswig_workspace_type) :: iswig_work
@@ -299,7 +301,7 @@ contains
       !$omp& i, n_active, active_idx, n_row, in_row, lsf_slot, s1_rA, s2_r_rA, s3_rr_rA, &
       !$omp& dn_dR_buf, iswig_work, ai_val, vi_val, &
       !$omp& A_tot_local, V_tot_local, dv_dc, dv_dc_sph_local, lsf_error, do_timing, &
-      !$omp& reach_da, gate_rest, ncol, d_anchor, da_k, dpos, res_rot, omega, normal_buf)
+      !$omp& reach_da, gate_rest, w_switch, ncol, d_anchor, da_k, dpos, res_rot, omega, normal_buf)
       thread_slot = 1
 !$    thread_slot = omp_get_thread_num() + 1
       call slots%fill(thread_slot, self%lsf_model, 3, self%param, self%mol, self%radii)
@@ -491,7 +493,7 @@ contains
 
          ! The reach gate moves with the anchor at a fixed projected point; the
          ! owner need not be LSF-active
-         gate_rest = state%wleb_prune_f0*state%f_crit0*state%f_foc_f0*state%f_hor_f0
+         gate_rest = state%gate_prune_scale*state%f_crit0*state%f_foc_f0*state%f_hor_f0
          self%w_f1_rA(:, owner_idx, igrid) = self%w_f1_rA(:, owner_idx, igrid) + gate_rest*reach_da
 
          if (do_timing) call self%ctx%timer%stop(h_seed)
@@ -503,12 +505,17 @@ contains
          !> anchor width, which has no nuclear dependence
          !> `f = f_anchor * wbranch`; the response of the branch weight, the gate
          !> included, is added by the post-pass
+         !> A pruned anchor, `f_anchor*P(f_anchor)`, scales by the prune slope
          self%f1_rA(:, :, igrid) = 0.0_wp
+         w_switch = self%wbranch(igrid)
+         if (allocated(self%anchor%prune_slope)) then
+            w_switch = w_switch*self%anchor%prune_slope(self%anchor_of_row(igrid))
+         end if
          call self%iswig%add_f1_rA(anchor, owner_idx, self%anchor%xi0(self%anchor_of_row(igrid)), &
-                                   self%wbranch(igrid), iswig_work, self%f1_rA(:, :, igrid))
+                                   w_switch, iswig_work, self%f1_rA(:, :, igrid))
          ! The anchor also turns with its sphere: the switching gradient in it
          if (frame) dpos = iswig_pos_gradient(iswig_work, self%anchor%xi0(self%anchor_of_row(igrid)), &
-                                              self%wbranch(igrid))
+                                              w_switch)
 
          ! The switching neighbours of the anchor need not be LSF-active at the
          ! projected point: append them, seedless, for the area and volume

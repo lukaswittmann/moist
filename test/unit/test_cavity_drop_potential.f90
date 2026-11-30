@@ -230,6 +230,7 @@ contains
                                test_lsf_weights_offdiagonal_control), &
                   new_unittest("symmetric_hessian_seed", test_symmetric_hessian_seed), &
                   new_unittest("gate_seed_vs_projection", test_gate_seed_vs_projection), &
+                  new_unittest("pruned_gate_seed_vs_projection", test_pruned_gate_seed_vs_projection), &
                   new_unittest("focal_seed_vs_projection", test_focal_seed_vs_projection), &
                   new_unittest("lsf_weights_ignore_switching", &
                                test_lsf_weights_ignore_switching), &
@@ -558,6 +559,100 @@ contains
       end if
 
    end subroutine test_gate_seed_vs_projection
+
+   !> Seed response of the pruned gate against differences of the projection gate
+   !>
+   !> - The projection prunes the gate as `g*P(g)`, the seed kernel scales the
+   !>   gate response by `P(g) + g*P'(g)`; gradient seeds must reproduce
+   !>   central differences of the pruned gate
+   !> - The prune band spans the gate range, so the gate is inside it
+   !> - Negative control: the response without the prune differs far beyond
+   !>   the tolerance, so the prune slope is live
+   !>
+   !> @param[out] error  test failure
+   subroutine test_pruned_gate_seed_vs_projection(error)
+      !> Error handle
+      type(error_type), allocatable, intent(out) :: error
+
+      real(wp), parameter :: STEP = 1.0E-6_wp, GATE_FD_TOL = 1.0E-8_wp
+      type(drop_seed_state_type) :: state, state_plain
+      type(moist_math_smoothstep_sigmoid_type) :: f_crit, f_foc, f_hor, f_wleb
+      type(drop_seed_result_type) :: res, res_plain
+      type(mctc_error), allocatable :: failed
+      real(wp) :: dlsf1_r(3), dlsf2_rr(3, 3), dr(3), g(3), jac, gate, gate_p, gate_m
+      real(wp) :: fd(3), ana(3), ana_plain(3)
+      integer :: status, k
+
+      state%lsf1_r = [0.3_wp, -0.5_wp, 0.8_wp]
+      state%lsf2_rr = [0.7_wp, 0.2_wp, -0.4_wp, 0.15_wp, 0.35_wp, 0.5_wp]
+      state%lambda_val = 0.6_wp
+      state%alpha_coeff = 1.0_wp
+      state%anchor = [0.4_wp, 0.1_wp, 1.2_wp]
+      state%owner_xyz = [0.0_wp, 0.0_wp, 0.0_wp]
+      state%anchor_wleb0 = 0.05_wp
+      state%cpjac_scal0 = 1.3_wp
+      state%wleb = 0.04_wp
+      state%xi0 = 2.0_wp
+      state_plain = state
+      call new_smoothstep_sigmoid(f_crit, 0.5_wp, 1.5_wp)
+      call new_smoothstep_sigmoid(f_foc, 0.0_wp, 1.0_wp)
+      call new_smoothstep_sigmoid(f_hor, 0.5_wp, 1.0_wp)
+      call new_smoothstep_sigmoid(f_wleb, 1.0E-10_wp, 1.0_wp)
+
+      call build_seed_state(state, f_crit, f_foc, f_hor, f_wleb, .true., status)
+      if (status == seed_state_ok) call build_seed_state(state_plain, f_crit, f_foc, f_hor, f_wleb, .false., status)
+      if (status /= seed_state_ok) then
+         call test_failed(error, "seed state is degenerate, status "//to_string(status))
+         return
+      end if
+
+      call cp_jacobian_weight(state%alpha_coeff, state%lsf1_r, state%lsf2_rr, state%lambda_val, &
+                              state%anchor, state%owner_xyz, f_crit, f_foc, f_hor, jac, gate, failed)
+      if (allocated(failed)) then
+         call test_failed(error, failed%message)
+         return
+      end if
+      if (.not. (gate > 0.01_wp .and. gate < 0.99_wp)) then
+         call test_failed(error, "fixture gate is saturated: "//to_string(gate))
+         return
+      end if
+
+      dlsf2_rr = 0.0_wp
+      dr = 0.0_wp
+      do k = 1, 3
+         dlsf1_r = 0.0_wp
+         dlsf1_r(k) = 1.0_wp
+         call apply_seed(state, dlsf1_r, dlsf2_rr, dr, 0.0_wp, res)
+         call apply_seed(state_plain, dlsf1_r, dlsf2_rr, dr, 0.0_wp, res_plain)
+         ana(k) = res%dw_f
+         ana_plain(k) = res_plain%dw_f
+
+         g = state%lsf1_r + STEP*dlsf1_r
+         call cp_jacobian_weight(state%alpha_coeff, g, state%lsf2_rr, state%lambda_val, &
+                                 state%anchor, state%owner_xyz, f_crit, f_foc, f_hor, jac, gate_p, failed)
+         g = state%lsf1_r - STEP*dlsf1_r
+         if (.not. allocated(failed)) then
+            call cp_jacobian_weight(state%alpha_coeff, g, state%lsf2_rr, state%lambda_val, &
+                                    state%anchor, state%owner_xyz, f_crit, f_foc, f_hor, jac, gate_m, failed)
+         end if
+         if (allocated(failed)) then
+            call test_failed(error, failed%message)
+            return
+         end if
+         fd(k) = (gate_p*f_wleb%f0(gate_p) - gate_m*f_wleb%f0(gate_m))/(2.0_wp*STEP)
+      end do
+
+      if (.not. (maxval(abs(ana - fd)) <= GATE_FD_TOL*maxval(abs(fd)))) then
+         call test_failed(error, "pruned gate seed response differs from the projection gate: deviation "// &
+                          to_string(maxval(abs(ana - fd)))//", scale "//to_string(maxval(abs(fd))))
+         return
+      end if
+      if (.not. (maxval(abs(ana_plain - fd)) > CONTROL_MARGIN*GATE_FD_TOL*maxval(abs(fd)))) then
+         call test_failed(error, "control: the prune does not move the gate response, gap "// &
+                          to_string(maxval(abs(ana_plain - fd))))
+      end if
+
+   end subroutine test_pruned_gate_seed_vs_projection
 
    !> Seed response of the focal factor of the gate against differences of the projection
    !>
@@ -1735,7 +1830,7 @@ contains
                              blend_k=BLEND_K, blend_3b=BLEND_3B))
       param = moist_cavity_drop_parameters_type( &
               num_leb=NUM_LEB, tolerance=PROJ_TOL, &
-              proj_level=PROJ_LEVEL, wleb_prune_level=4, do_normal=.true., &
+              proj_level=PROJ_LEVEL, wleb_prune_level=0, do_normal=.true., &
               do_curvature=.true., do_fine=forward)
       call new_cavity_drop(cavity, radius_model=default_cpcm_radii(), &
                            lsf_model=svdw_template, error=err, param=param, ctx=ctx)

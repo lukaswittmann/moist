@@ -23,6 +23,7 @@ module test_cavity_drop_fd
    use testdrive, only: error_type, check, test_failed
    use test_helpers, only: build_numbering_map, fd_probe_type, fd_derivative, fd_compare
    use moist_cavity_drop, only: cavity_type_drop, new_cavity_drop
+   use moist_math_smoothstep, only: new_smoothstep_sigmoid
    use moist_cavity_drop_lsf_base, only: moist_cavity_drop_lsf_type
    use moist_cavity_drop_lsf_svdw, only: moist_cavity_drop_lsf_svdw_type
    use moist_cavity_drop_lsf_svdw_param, only: moist_cavity_drop_lsf_svdw_param_type
@@ -34,7 +35,7 @@ module test_cavity_drop_fd
    implicit none(type, external)
    private
 
-   public :: check_drop_row_gradient, check_drop_totals_gradient, drop_fd_param, drop_fd_svdw
+   public :: check_drop_row_gradient, check_drop_totals_gradient, drop_fd_param, drop_fd_svdw, set_gate_prune_band
 
    !> Cartesian dimension
    integer, parameter :: ndim = 3
@@ -47,8 +48,6 @@ module test_cavity_drop_fd
    integer, parameter :: DEFAULT_NUM_LEB = 50
    !> Default projection level
    integer, parameter :: DEFAULT_PROJ_LEVEL = 1
-   !> Default weight prune level
-   integer, parameter :: DEFAULT_PRUNE_LEVEL = 4
    !> Projection tolerance
    real(wp), parameter :: PROJ_TOL = 1E-14_wp
    !> Projection iteration cap
@@ -159,8 +158,7 @@ contains
 
       param = moist_cavity_drop_parameters_type(num_leb=DEFAULT_NUM_LEB, do_fine=.true., tolerance=PROJ_TOL, &
                                                 solve=drop_solve_parameters_type(max_iter=PROJ_MAXITER), &
-                                                proj_level=DEFAULT_PROJ_LEVEL, &
-                                                wleb_prune_level=DEFAULT_PRUNE_LEVEL)
+                                                proj_level=DEFAULT_PROJ_LEVEL)
    end function drop_fd_param
 
    !> SvdW level set of the per-point check
@@ -184,6 +182,36 @@ contains
       call lsf%new(param=moist_cavity_drop_lsf_svdw_param_type(blend_k=k, blend_3b=w3))
    end function drop_fd_svdw
 
+   !> Replace the prune band of the gate of a constructed cavity
+   !>
+   !> - the anchor prune keeps the band of the level: at a band as wide as the
+   !>   gate range it would switch off the seam anchors whose gates are meant
+   !>   to be reached
+   !> - lets a test reach the gates, which are 0 or above 0.1 in practice and
+   !>   so miss the bands of the levels
+   !> - before `update`; the prune must be on (level > 0)
+   !>
+   !> @param[inout] cavity Constructed cavity
+   !> @param[in]    band   Off- and on-edge of the gate prune switch
+   !> @param[out]   error  Test failure
+   subroutine set_gate_prune_band(cavity, band, error)
+      !> Constructed cavity
+      type(cavity_type_drop), intent(inout) :: cavity
+      !> Off- and on-edge
+      real(wp), intent(in) :: band(2)
+      !> Test failure
+      type(error_type), allocatable, intent(out) :: error
+
+      if (.not. cavity%param%finalize%wleb_prune) then
+         call test_failed(error, "gate prune band set on a cavity without the prune switch")
+         return
+      end if
+      ! The projection builds its switch from the edges, the derivatives use `f_wleb`
+      cavity%param%finalize%wleb_prune_off = band(1)
+      cavity%param%finalize%wleb_prune_on = band(2)
+      call new_smoothstep_sigmoid(cavity%f_wleb, band(1), band(2))
+   end subroutine set_gate_prune_band
+
    !> Check every per-point nuclear derivative of a DROP cavity against finite differences
    !>
    !> @param[out] error              test failure
@@ -196,7 +224,10 @@ contains
    !>                                to [[stencil_noise_floor]], default off
    !> @param[in]  symmetry           symmetry model of the cavity, updated at every
    !>                                stencil geometry; default none (lab frame)
-   subroutine check_drop_row_gradient(error, mol, param, lsf, require_branching, step, noise_floor, symmetry)
+   !> @param[in]  gate_band          prune band of the gate, see [[set_gate_prune_band]];
+   !>                                default the band of the prune level
+   subroutine check_drop_row_gradient(error, mol, param, lsf, require_branching, step, noise_floor, symmetry, &
+                                      gate_band)
       !> Test failure
       type(error_type), allocatable, intent(out) :: error
       !> Molecular structure
@@ -213,6 +244,8 @@ contains
       logical, intent(in), optional :: noise_floor
       !> Symmetry model of the cavity
       type(grid_model_symmetry_type), intent(in), optional :: symmetry
+      !> Prune band of the gate
+      real(wp), intent(in), optional :: gate_band(2)
 
       !> Run context borrowed by the cavity
       type(moist_context_type), target :: ctx
@@ -260,6 +293,8 @@ contains
          end if
       end block
       if (allocated(cavity_error)) call test_failed(error, "Failed to initialize cavity: "//cavity_error%message)
+      if (allocated(error)) return
+      if (present(gate_band)) call set_gate_prune_band(cavity, gate_band, error)
       if (allocated(error)) return
       call cavity%update(mol, error=cavity_error)
       if (allocated(cavity_error)) call test_failed(error, "Failed to build cavity: "//cavity_error%message)

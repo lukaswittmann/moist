@@ -4,7 +4,8 @@ module test_cavity_drop_gradient
    use mctc_env_error, only: mctc_error => error_type
    use mctc_io, only: structure_type, new
    use test_helpers, only: build_numbering_map
-   use test_cavity_drop_fd, only: check_drop_row_gradient, drop_fd_param, drop_fd_svdw
+   use test_cavity_drop_fd, only: check_drop_row_gradient, drop_fd_param, drop_fd_svdw, set_gate_prune_band
+   use moist_cavity_grid_model_symmetry, only: grid_model_symmetry_type, new_grid_model_symmetry
    use testdrive, only: new_unittest, unittest_type, error_type, check, test_failed
    use moist_cavity_drop, only: cavity_type_drop, new_cavity_drop
    use moist_cavity_drop_lsf_svdw, only: moist_cavity_drop_lsf_svdw_type
@@ -29,6 +30,14 @@ module test_cavity_drop_gradient
    integer, parameter :: NUM_LEB = 50
 
    real(wp), parameter :: STEP_SIZE = 2.5E-4_wp
+
+   !> Prune level of the pruned-cavity tests: it attenuates anchors of `f0`
+   !> below 1e-2
+   integer, parameter :: PRUNE_LEVEL = 5
+   !> Prune level of the gate-prune tests, for the anchors
+   integer, parameter :: GATE_PRUNE_LEVEL = 4
+   !> Gate prune band of the gate-prune tests: every partly open gate inside it
+   real(wp), parameter :: GATE_BAND(2) = [1.0E-10_wp, 1.0_wp]
 
    real(wp), parameter :: PROJ_TOL = 1E-14_wp
    integer, parameter :: PROJ_MAXITER = 50
@@ -57,6 +66,10 @@ contains
                   new_unittest("mb16_43_01", test_mb16_43_01), &
                   new_unittest("but14diol_1", test_but14diol_1), &
                   new_unittest("il16_008", test_il16_008), &
+                  ! Prune switch on the gate and the anchor itself
+                  new_unittest("pruned_mb16_43_01", test_pruned_mb16_43_01), &
+                  new_unittest("pruned_gate_mb16_43_01", test_pruned_gate_mb16_43_01), &
+                  new_unittest("pruned_frame_mb16_43_01", test_pruned_frame_mb16_43_01), &
                   ! Adjoint tests
                   new_unittest("adjoint_channels_fd", test_adjoint_channels_fd), &
                   new_unittest("adjoint_area_channels", test_adjoint_area_channels) &
@@ -128,6 +141,158 @@ contains
 
       call check_drop_row_gradient(error, mol)
    end subroutine test_il16_008
+
+   !> Build an SvdW DROP cavity of the per-point check at a prune level
+   !>
+   !> @param[out]   cavity Built cavity
+   !> @param[inout] ctx    Run context borrowed by the cavity
+   !> @param[in]    mol    Molecular structure
+   !> @param[in]    level  Prune level
+   !> @param[out]   error  Test failure
+   !> @param[in]    gate_band Prune band of the gate (default: the level's)
+   subroutine build_pruned_cavity(cavity, ctx, mol, level, error, gate_band)
+      !> Built cavity
+      type(cavity_type_drop), allocatable, intent(out) :: cavity
+      !> Run context
+      type(moist_context_type), intent(inout), target :: ctx
+      !> Molecular structure
+      type(structure_type), intent(in) :: mol
+      !> Prune level
+      integer, intent(in) :: level
+      !> Test failure
+      type(error_type), allocatable, intent(out) :: error
+      !> Prune band of the gate
+      real(wp), intent(in), optional :: gate_band(2)
+
+      type(moist_cavity_drop_parameters_type) :: param
+      type(mctc_error), allocatable :: cavity_error
+
+      param = drop_fd_param()
+      param%wleb_prune_level = level
+      call new_context(ctx, nthreads=0, verbosity=0)
+      allocate (cavity)
+      call new_cavity_drop(cavity, radius_model=default_cpcm_radii(), lsf_model=drop_fd_svdw(), &
+                           error=cavity_error, param=param, ctx=ctx)
+      if (.not. allocated(cavity_error) .and. present(gate_band)) then
+         call set_gate_prune_band(cavity, gate_band, error)
+         if (allocated(error)) return
+      end if
+      if (.not. allocated(cavity_error)) call cavity%update(mol, error=cavity_error)
+      if (allocated(cavity_error)) call test_failed(error, "Failed to build cavity: "//cavity_error%message)
+   end subroutine build_pruned_cavity
+
+   !> Per-point nuclear derivatives of a pruned cavity against finite differences
+   !>
+   !> - the prune must act at the fixture: anchors switched off, others attenuated
+   !>   (slope `P(f0) + f0*P'(f0)` other than 1)
+   !>
+   !> @param[out] error Test failure
+   subroutine test_pruned_mb16_43_01(error)
+      !> Test failure
+      type(error_type), allocatable, intent(out) :: error
+
+      type(structure_type) :: mol
+      type(cavity_type_drop), allocatable :: plain, pruned
+      type(moist_context_type), target :: ctx_plain, ctx_pruned
+      type(moist_cavity_drop_parameters_type) :: param
+      integer :: n_attenuated
+
+      call get_structure(mol, "MB16-43", "01")
+      call build_pruned_cavity(plain, ctx_plain, mol, 0, error)
+      if (allocated(error)) return
+      call build_pruned_cavity(pruned, ctx_pruned, mol, PRUNE_LEVEL, error)
+      if (allocated(error)) return
+      call check(error,.not. allocated(plain%anchor%prune_slope) .and. allocated(pruned%anchor%prune_slope), &
+                 "prune slope allocated without the prune switch, or missing with it")
+      if (allocated(error)) return
+      call check(error, pruned%anchor%ngrid < plain%anchor%ngrid, "anchor prune removed no anchor")
+      if (allocated(error)) return
+      n_attenuated = count(pruned%anchor%prune_slope(1:pruned%anchor%ngrid) /= 1.0_wp)
+      call check(error, n_attenuated > 0, "anchor prune attenuated no surviving anchor")
+      if (allocated(error)) return
+
+      param = drop_fd_param()
+      param%wleb_prune_level = PRUNE_LEVEL
+      call check_drop_row_gradient(error, mol, param=param)
+   end subroutine test_pruned_mb16_43_01
+
+   !> Per-point nuclear derivatives with the gate prune reaching the partly open gates
+   !>
+   !> - the gate band spans the gate range, so every partly open gate is pruned
+   !>   and carries the slope `P(g) + g*P'(g)`; the band of a level misses them
+   !> - the prune must act at the fixture: partly open gates and attenuated
+   !>   anchors among the rows
+   !>
+   !> @param[out] error Test failure
+   subroutine test_pruned_gate_mb16_43_01(error)
+      !> Test failure
+      type(error_type), allocatable, intent(out) :: error
+
+      type(structure_type) :: mol
+      type(moist_cavity_drop_parameters_type) :: param
+
+      call get_structure(mol, "MB16-43", "01")
+      call check_gate_prune_live(mol, error)
+      if (allocated(error)) return
+
+      param = drop_fd_param()
+      param%wleb_prune_level = GATE_PRUNE_LEVEL
+      call check_drop_row_gradient(error, mol, param=param, gate_band=GATE_BAND)
+   end subroutine test_pruned_gate_mb16_43_01
+
+   !> Fail unless the gate-prune fixture has partly open gates and attenuated anchors
+   !>
+   !> @param[in]  mol   Molecular structure
+   !> @param[out] error Test failure
+   subroutine check_gate_prune_live(mol, error)
+      !> Molecular structure
+      type(structure_type), intent(in) :: mol
+      !> Test failure
+      type(error_type), allocatable, intent(out) :: error
+
+      type(cavity_type_drop), allocatable :: cavity
+      type(moist_context_type), target :: ctx
+      integer :: n_gated
+
+      call build_pruned_cavity(cavity, ctx, mol, GATE_PRUNE_LEVEL, error, gate_band=GATE_BAND)
+      if (allocated(error)) return
+      n_gated = count(cavity%w_f0(1:cavity%ngrid) > 0.0_wp .and. cavity%w_f0(1:cavity%ngrid) < 1.0_wp)
+      call check(error, n_gated > 0, "no partly open gate inside the gate prune band")
+      if (allocated(error)) return
+      call check(error, any(cavity%anchor%prune_slope(1:cavity%anchor%ngrid) /= 1.0_wp), &
+                 "anchor prune attenuated no surviving anchor")
+   end subroutine check_gate_prune_live
+
+   !> Per-point nuclear derivatives of a pruned cavity in the molecular frame
+   !>
+   !> - the frame turns the sphere normal, the anchor and its iSwiG value, so
+   !>   both prune slopes enter the rotation terms
+   !> - gate band as in [[test_pruned_gate_mb16_43_01]], so the gate slope is live
+   !>
+   !> @param[out] error Test failure
+   subroutine test_pruned_frame_mb16_43_01(error)
+      !> Test failure
+      type(error_type), allocatable, intent(out) :: error
+
+      type(structure_type) :: mol
+      type(moist_cavity_drop_parameters_type) :: param
+      type(grid_model_symmetry_type) :: model
+      type(mctc_error), allocatable :: err
+
+      call get_structure(mol, "MB16-43", "01")
+      call new_grid_model_symmetry(model, err)
+      if (allocated(err)) then
+         call test_failed(error, err%message)
+         return
+      end if
+      model%param%orientation = "molecular"
+      model%param%group = "C1"
+      call check_gate_prune_live(mol, error)
+      if (allocated(error)) return
+      param = drop_fd_param()
+      param%wleb_prune_level = GATE_PRUNE_LEVEL
+      call check_drop_row_gradient(error, mol, param=param, symmetry=model, gate_band=GATE_BAND)
+   end subroutine test_pruned_frame_mb16_43_01
 
    !> Finite-difference validation of the optional surface-adjoint channels
    !> w_n, w_k1, and w_k2 of contract_surface_lsf_weights
@@ -201,7 +366,7 @@ contains
          call new_cavity_drop(cavity, radius_model=default_cpcm_radii(), lsf_model=svdw_template, &
             error=cavity_error, param=moist_cavity_drop_parameters_type(num_leb=NUM_LEB, tolerance=PROJ_TOL, &
             solve=drop_solve_parameters_type(max_iter=PROJ_MAXITER), proj_level=PROJ_LEVEL, &
-            wleb_prune_level=4, do_curvature=.true., do_normal=.true.), ctx=ctx)
+            wleb_prune_level=0, do_curvature=.true., do_normal=.true.), ctx=ctx)
       end block
       if (allocated(cavity_error)) then
          call test_failed(error, "Failed to initialize cavity: "//cavity_error%message)
@@ -444,7 +609,7 @@ contains
          call new_cavity_drop(cavity, radius_model=default_cpcm_radii(), lsf_model=svdw_template, &
             error=cavity_error, param=moist_cavity_drop_parameters_type(num_leb=NUM_LEB, tolerance=PROJ_TOL, &
             solve=drop_solve_parameters_type(max_iter=PROJ_MAXITER), proj_level=PROJ_LEVEL, &
-            wleb_prune_level=4, do_curvature=.true., do_normal=.true.), ctx=ctx)
+            wleb_prune_level=0, do_curvature=.true., do_normal=.true.), ctx=ctx)
       end block
       if (allocated(cavity_error)) then
          call test_failed(error, "Failed to initialize cavity: "//cavity_error%message)

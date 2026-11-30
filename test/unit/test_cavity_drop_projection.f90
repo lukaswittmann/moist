@@ -130,6 +130,7 @@ contains
          & new_unittest("finalize_canonical_order_chain", test_finalize_canonical_order_chain), &
          & new_unittest("finalize_sphere_anchor", test_finalize_sphere_anchor), &
          & new_unittest("finalize_branch_weight_fold", test_finalize_branch_fold), &
+         & new_unittest("finalize_pruned_gate", test_finalize_pruned_gate), &
          & new_unittest("lattice_build_thread_independent", test_lattice_thread_independent), &
          & new_unittest("lattice_axes_covariant", test_lattice_axes_covariant), &
          & new_unittest("lattice_level3_filter_and_level4_unfiltered", test_lattice_level_filters), &
@@ -2757,6 +2758,116 @@ contains
       if (allocated(error)) return
       call check(error, closed%wbranch(1) == 1.0_wp, "the open point does not keep its whole weight")
    end subroutine test_finalize_branch_fold
+
+   !> Finalize with the gate prune: a partly open branch is pruned to `g*P(g)`
+   !> and gives the share it loses to its open sibling
+   !>
+   !> - mirror pair of [[test_finalize_branch_fold]]; the horizon switch half
+   !>   closes the point on the other atom, the anchor's own point stays open
+   !> - the prune band spans the gate range, so the partly open gate is inside it
+   !> - the open gate is untouched, `P(1) = 1`
+   !>
+   !> @param[out] error Wrong row
+   subroutine test_finalize_pruned_gate(error)
+      !> Test failure
+      type(error_type), allocatable, intent(out) :: error
+      !> Two-atom level set
+      type(moist_cavity_drop_lsf_svdw_type) :: lsf
+      !> Points, solver and finalize state
+      type(projection_batch_type) :: batch
+      type(drop_solve_parameters_type) :: ncfg
+      type(drop_polish_parameters_type) :: pcfg
+      type(moist_context_type) :: ctx
+      type(newton_scratch_type) :: scratch
+      type(drop_finalize_parameters_type) :: fcfg
+      type(finalize_anchor_type) :: anchor
+      type(finalize_scratch_type) :: fsc
+      type(projection_rows_type) :: plain, pruned
+      type(moist_math_smoothstep_sigmoid_type) :: f_crit, f_foc, f_hor, f_wleb
+      type(branch_weight_type) :: branch_weight
+      !> Reach gate open far beyond every point
+      type(moist_math_smoothstep_sigmoid_type) :: open_reach
+      type(moist_error_type), allocatable :: failed
+      type(structure_type) :: mol
+      !> Single-atom radius, atom offset
+      real(wp) :: rs, h
+      !> Columns, counts, rows of the open and the partly open point
+      integer :: icol, nbranch, nrows, r, m, r_open, r_part
+
+      call sphere_lsf(lsf, rs, error)
+      if (allocated(error)) return
+      h = 2.2_wp*rs
+      call new(mol, [6, 6], reshape([-h, 0.0_wp, 0.0_wp, h, 0.0_wp, 0.0_wp], [3, 2]))
+      call lsf%new(param=moist_cavity_drop_lsf_svdw_param_type(blend_k=2.5_wp, blend_3b=1.0_wp))
+      lsf%screening_threshold = 1.0e-11_wp
+      call lsf%update(mol, [3.0_wp, 3.0_wp])
+
+      anchor%index = 7
+      anchor%xyz = 0.0_wp
+      anchor%owner_center = [-h, 0.0_wp, 0.0_wp]
+      anchor%wleb = 0.01_wp
+      anchor%f = 1.0_wp
+      call new_context(ctx, verbosity=0, nthreads=1)
+
+      call batch%init(4, failed)
+      call batch%begin_run(anchor%index, anchor%index, anchor%xyz, 1)
+      call batch%append([-(h - rs), 0.0_wp, 0.0_wp], 0.0_wp, icol)
+      call batch%append([h - rs, 0.0_wp, 0.0_wp], 0.0_wp, icol)
+      call newton_solve_batch(batch, lsf, ncfg, pcfg, default_phi_alpha(), scratch, failed)
+      if (.not. allocated(failed)) call polish_batch(ctx, batch, lsf, pcfg, ncfg, default_phi_alpha(), scratch, failed)
+      if (allocated(failed)) then
+         call test_failed(error, "Newton/polish: "//failed%message)
+         return
+      end if
+      call check(error, all(batch%status(1:2) == point_accepted), "both mirror points verified")
+      if (allocated(error)) return
+
+      call new_smoothstep_sigmoid(f_crit, 0.25_wp, 0.6_wp, p_hi=0.8_wp, a_hi=1.6_wp, p_lo=0.8_wp, a_lo=1.6_wp)
+      call new_smoothstep_sigmoid(f_foc, 0.2_wp, 0.6_wp, p_hi=0.8_wp, a_hi=1.6_wp, p_lo=0.8_wp, a_lo=1.6_wp)
+      ! n_surf . n_sph is +1 at the anchor's own point and -1 at the mirror point
+      call new_smoothstep_sigmoid(f_hor, -1.5_wp, -0.5_wp)
+      call new_smoothstep_sigmoid(f_wleb, 1.0e-10_wp, 1.0_wp)
+      call new_smoothstep_sigmoid(open_reach, 2.0e2_wp, 1.0e2_wp)
+      call branch_weight%init(0.2_wp, default_phi_alpha())
+
+      fcfg%wleb_prune = .false.
+      call finalize_anchor(fcfg, default_phi_alpha(), batch, 1, 2, anchor, f_crit, f_foc, f_hor, &
+                           f_wleb, open_reach, branch_weight, plain, nbranch, nrows, fsc, failed)
+      if (.not. allocated(failed)) then
+         fcfg%wleb_prune = .true.
+         call finalize_anchor(fcfg, default_phi_alpha(), batch, 1, 2, anchor, f_crit, f_foc, f_hor, &
+                              f_wleb, open_reach, branch_weight, pruned, nbranch, nrows, fsc, failed)
+      end if
+      if (allocated(failed)) then
+         call test_failed(error, "finalize: "//failed%message)
+         return
+      end if
+      call check(error, plain%n == 2 .and. pruned%n == 2, "two rows with and without the prune")
+      if (allocated(error)) return
+      r_open = maxloc(plain%w_f(1:2), 1)
+      r_part = 3 - r_open
+      call check(error, plain%w_f(r_open) == 1.0_wp .and. plain%w_f(r_part) > 0.01_wp &
+                 .and. plain%w_f(r_part) < 0.99_wp, "one open and one partly open gate")
+      if (allocated(error)) return
+
+      do r = 1, 2
+         m = merge(1, 2, norm2(pruned%xyz(:, 1) - plain%xyz(:, r)) < 1.0e-12_wp)
+         call check(error, pruned%w_f(m), plain%w_f(r)*f_wleb%f0(plain%w_f(r)), &
+                    "pruned gate is g*P(g)", thr=1.0e-14_wp)
+         if (allocated(error)) return
+         if (r == r_open) then
+            call check(error, pruned%wbranch(m) > plain%wbranch(r), &
+                       "the open branch takes the share the pruned one loses")
+         else
+            call check(error, pruned%wbranch(m) < plain%wbranch(r), "the pruned branch loses share")
+         end if
+         if (allocated(error)) return
+         call check(error, pruned%wleb(m), plain%wleb(r), "geometric weight untouched by the prune")
+         if (allocated(error)) return
+      end do
+      call check(error, sum(pruned%wbranch(1:2)), sum(plain%wbranch(1:2)), &
+                 "the prune keeps the anchor's total share", thr=1.0e-12_wp)
+   end subroutine test_finalize_pruned_gate
 
    !> Single carbon at the origin and the radius of its zero level set
    !>

@@ -24,6 +24,7 @@ Breaking changes
        - The off-edge of the critical-gradient switch (``switching.w_0ls_off``) defaults to ``0.1`` instead of ``0.25``.
        - The gate and branch share (``wbranch``) multiply the switching value ``f`` instead of ``wleb``, which stays purely geometric; ``f``, ``xi`` and the PCM matrices of switched and/or branched points will differ slightly compared to previous versions.
        - Switch bounds are renamed from ``*_from`` / ``*_to`` to ``*_off`` / ``*_on``.
+       - The Lebedev weight prune (``switching.wleb_prune_level``) now correctly acts on the anchor weight, :math:`f_\mathrm{anchor} \to f_\mathrm{anchor}P(f_\mathrm{anchor})`, and on the gate, :math:`g \to gP(g)`. Pruned anchors are dropped before the projection. Results without pruning (the default) are unchanged.
 
      - CFC level sets carry a constant multiplier ``scale`` (default ``0.25``) so :math:`\lVert\nabla S\rVert` is near one on the surface (how DROP was constructed for SvdW); the surface is unchanged, but switching and numerics are improved.
      - The cavity field ``rho``, i.e. the projection distance, is renamed to ``pdist``.

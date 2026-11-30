@@ -133,9 +133,9 @@ module moist_cavity_drop_derivatives_kernel
       real(wp) :: cos_hor = 0.0_wp
       !> Slope of the horizon switch in its cosine
       real(wp) :: f_hor_ds = 0.0_wp
-      !> Prune switch of the geometric weight `anchor_wleb0*cpjac`, its value and
-      !> its slope in the signed weight
-      real(wp) :: wleb_prune_f0 = 1.0_wp, wleb_prune_dS = 0.0_wp
+      !> Slope of the pruned gate `g*P(g)` in the gate `g`, `P(g) + g*P'(g)`;
+      !> one without the prune switch
+      real(wp) :: gate_prune_scale = 1.0_wp
       !> `H q_a`, shape operator `S_ab = q_a^T H q_b/|g|` and its half gap
       !> `disc = hypot((S11-S22)/2, S12)` (only when `want_curvature`)
       real(wp) :: Hq1(3) = 0.0_wp, Hq2(3) = 0.0_wp
@@ -151,7 +151,7 @@ module moist_cavity_drop_derivatives_kernel
       !> Sensitivity of the outward normal and of `|grad S|`
       real(wp) :: dn_surf(3) = 0.0_wp, d_gnorm = 0.0_wp
       !> Sensitivity of the closest-point Jacobian and of the gate
-      !> `f_crit * f_foc * f_hor * f_reach` (times the prune switch); the
+      !> `g = f_crit * f_foc * f_hor * f_reach` (pruned, `g*P(g)`); the
       !> reach gate through the projected point only
       real(wp) :: dJ = 0.0_wp, dw_f = 0.0_wp
       !> Sensitivity of the Lebedev weight and the Gaussian width
@@ -205,8 +205,8 @@ contains
    !> @param[in]    f_crit            Critical-gradient switching function
    !> @param[in]    f_foc             Focusing switching function
    !> @param[in]    f_hor             Horizon switching function
-   !> @param[in]    f_wleb            Lebedev-weight pruning switching function
-   !> @param[in]    use_wleb_prune    Whether Lebedev-weight pruning is active
+   !> @param[in]    f_wleb            Prune switch of the gate
+   !> @param[in]    use_wleb_prune    Whether the prune switch is active
    !> @param[out]   status            One of the `seed_state_*` codes
    subroutine build_seed_state(state, f_crit, f_foc, f_hor, f_wleb, use_wleb_prune, status)
       !> Seed state
@@ -221,8 +221,8 @@ contains
       !> Scratch
       real(wp) :: lambda_switch, beta_max
       real(wp) :: vmin_B(2), vmax_B(2)
-      !> Lebedev pruning scratch
-      real(wp) :: w_pre_i, f_wleb_s, f_wleb_ds
+      !> Gate before the prune switch, the switch's value and slope
+      real(wp) :: gate_raw, f_wleb_s, f_wleb_ds
       !> Horizon scratch
       real(wp) :: n_sph(3), cos_hor, f_hor_ds
       !> Cartesian indices
@@ -315,15 +315,14 @@ contains
          state%inv_J = 1.0_wp/J_val
       end block
 
-      ! The prune switch acts on |w_pre| and is a factor of the gate
+      ! The prune switch acts on the gate, `g*P(g)`: every gate response
+      ! carries the slope `P(g) + g*P'(g)`; the product order is the forward one
       if (use_wleb_prune) then
-         w_pre_i = state%anchor_wleb0*state%cpjac_scal0
-         call f_wleb%eval(abs(w_pre_i), f_wleb_s, f_wleb_ds)
-         state%wleb_prune_f0 = f_wleb_s
-         state%wleb_prune_dS = sign(f_wleb_ds, w_pre_i)
+         gate_raw = state%f_crit0*state%f_foc_f0*state%f_hor_f0*state%f_reach_f0
+         call f_wleb%eval(gate_raw, f_wleb_s, f_wleb_ds)
+         state%gate_prune_scale = f_wleb_s + gate_raw*f_wleb_ds
       else
-         state%wleb_prune_f0 = 1.0_wp
-         state%wleb_prune_dS = 0.0_wp
+         state%gate_prune_scale = 1.0_wp
       end if
 
       call curvature_state(state)
@@ -485,17 +484,17 @@ contains
       res%dJ = dot_product(state%cross_vec, dcross)*state%inv_J
 
       res%d_gnorm = dot_product(state%n_surf, res%dg)
-      ! wleb = anchor wleb * J; the gate, its prune factor included, acts on
-      ! the switching value instead
+      ! wleb = anchor wleb * J; the gate, pruned or not, acts on the switching
+      ! value instead
       dw_pre = state%anchor_wleb0*res%dJ
       res%dwleb = dw_pre
       dfoc = state%f_foc_dS*dlambda_switch
-      res%dw_f = state%f_reach_f0*(state%wleb_prune_f0*(state%f_hor_f0*(state%f_foc_f0*state%f_crit_dS*res%d_gnorm &
-                                                                        + state%f_crit0*dfoc) &
-                                                        + state%f_crit0*state%f_foc_f0 &
-                                                        *dot_product(state%f_hor_dn, res%dn_surf)) &
-                                   + state%f_crit0*state%f_foc_f0*state%f_hor_f0*state%wleb_prune_dS*dw_pre) &
-                 + state%wleb_prune_f0*state%f_crit0*state%f_foc_f0*state%f_hor_f0*dot_product(state%f_reach_dy, dr)
+      res%dw_f = state%f_reach_f0*(state%gate_prune_scale*(state%f_hor_f0*(state%f_foc_f0*state%f_crit_dS &
+                                                                           *res%d_gnorm + state%f_crit0*dfoc) &
+                                                           + state%f_crit0*state%f_foc_f0 &
+                                                           *dot_product(state%f_hor_dn, res%dn_surf))) &
+                 + state%gate_prune_scale*state%f_crit0*state%f_foc_f0*state%f_hor_f0 &
+                 *dot_product(state%f_reach_dy, dr)
       if (state%wleb > seed_weight_tol) then
          res%dxi = -0.5_wp*state%xi0*res%dwleb/state%wleb
       else
@@ -537,7 +536,8 @@ contains
    !> - `n_sph` enters through `c = n_surf . n_sph` alone: the horizon switch,
    !>   and `J = alpha**2 |c|/|det B|` (`y1 x y2 = alpha**2/det(B) c n_surf`
    !>   for orthonormal right-handed frames), so `dJ = J dc/c`
-   !> - the Lebedev weight, the width and the prune switch follow `J`
+   !> - the Lebedev weight and the width follow `J`; the prune switch follows
+   !>   the gate
    !> - sets `dJ`, `dwleb`, `dxi` and `dw_f`; every other response is zero
    !>
    !> @param[in]  state Per-grid point forward state from [[build_seed_state]]
@@ -551,7 +551,7 @@ contains
       !> Linear response
       type(drop_seed_result_type), intent(out) :: res
 
-      !> Change of `n_surf . n_sph`, and of the geometric weight before the prune
+      !> Change of `n_surf . n_sph` and of the geometric weight
       real(wp) :: dcos, dw_pre
 
       ! n_surf . (omega x n_sph) = omega . (n_sph x n_surf)
@@ -564,7 +564,7 @@ contains
       dw_pre = state%anchor_wleb0*res%dJ
       res%dwleb = dw_pre
       res%dw_f = state%f_reach_f0*state%f_crit0*state%f_foc_f0 &
-                 *(state%wleb_prune_f0*state%f_hor_ds*dcos + state%f_hor_f0*state%wleb_prune_dS*dw_pre)
+                 *(state%gate_prune_scale*state%f_hor_ds*dcos)
       if (state%wleb > seed_weight_tol) then
          res%dxi = -0.5_wp*state%xi0*res%dwleb/state%wleb
       end if

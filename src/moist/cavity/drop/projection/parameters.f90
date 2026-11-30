@@ -121,7 +121,7 @@ module moist_cavity_drop_projection_parameters
    type :: drop_finalize_parameters_type
       !> Quadrature weight cutoff, derived from `tolerance`
       real(wp) :: wleb_cut = 5.0e-12_wp
-      !> Prune switch on the geometric weight, derived from `wleb_prune_level`
+      !> Prune switch on the anchor switching factor and the gate, derived from `wleb_prune_level`
       logical :: wleb_prune = .false.
       !> Off-edge of the prune switch (below: fully off), derived from `wleb_prune_level`
       real(wp) :: wleb_prune_off = 0.0_wp

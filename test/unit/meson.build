@@ -165,6 +165,7 @@ test_selected = {
     'multistart_capture_stops_duplicates', 'multistart_capture_keeps_twin_points',
     'multistart_capture_only_predictions', 'finalize_canonical_order',
     'finalize_canonical_order_chain', 'finalize_sphere_anchor', 'finalize_branch_weight_fold',
+    'finalize_pruned_gate',
     'lattice_build_thread_independent', 'lattice_axes_covariant', 'lattice_level3_filter_and_level4_unfiltered',
     'lattice_shell_query_partitions_ball', 'lattice_sses_build_thread_independent',
     'sses_projection_thread_independent', 'level2_selective_lattice_branches', 'level2_seed_filters',
@@ -188,7 +189,8 @@ test_selected = {
     'partition_grid_threaded',
   ],
   'cavity_drop_nuclear_adjoint': [
-    'all_channels', 'single_channels', 'branching_channels', 'branching_xi_fd',
+    'all_channels', 'single_channels', 'branching_channels', 'pruned_channels',
+    'pruned_gate_channels', 'branching_xi_fd',
     'branching_f_fd', 'reach_gate_channels', 'forward_pair_channels',
     'sibling_gate_channels', 'forward_screened_neighbour', 'forward_screened_owner',
     'forward_isodensity_owner', 'forward_frozen_field',

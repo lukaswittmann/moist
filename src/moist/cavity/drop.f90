@@ -162,11 +162,14 @@ module moist_cavity_drop
       type(moist_math_smoothstep_sigmoid_type) :: f_hor
       !> Reach gate on the projection distance
       type(moist_math_smoothstep_sigmoid_type) :: f_reach
-      !> Lebedev weight pruning function (suppresses near-zero weights, optional)
+      !> Prune switch (optional) on the gate `g` of a point, `g*P(g)`
       type(moist_math_smoothstep_sigmoid_type) :: f_wleb
+      !> Prune switch (optional) on the switching factor `f0` of an anchor, `f0*P(f0)`;
+      !> same edges as `f_wleb`
+      type(moist_math_smoothstep_sigmoid_type) :: f_wleb_anchor
 
-      !> Gate `f_crit * f_foc * f_hor * f_reach` (times the prune switch)
-      !> per point (ngrid); part of `wbranch`
+      !> Gate `g = f_crit * f_foc * f_hor * f_reach` (pruned, `g*P(g)`) per
+      !> point (ngrid); part of `wbranch`
       real(wp), allocatable :: w_f0(:)
       !> Individual switching function component derivatives (3, nsph, ngrid)
       real(wp), allocatable :: w_f1_rA(:, :, :)
@@ -553,6 +556,8 @@ contains
       if (self%param%finalize%wleb_prune) then
          call new_smoothstep_sigmoid(self%f_wleb, &
                                     self%param%finalize%wleb_prune_off, self%param%finalize%wleb_prune_on)
+         call new_smoothstep_sigmoid(self%f_wleb_anchor, &
+                                    self%param%finalize%wleb_prune_off, self%param%finalize%wleb_prune_on)
       end if
 
       !> Set up hard-sphere gaussians function (iSwiG)
@@ -881,6 +886,7 @@ contains
          call self%anchor%compute_switching(self%iswig, self%ctx%get_num_threads(), &
             & comp_weight=self%grid%comp_weight)
       end if
+      if (self%param%finalize%wleb_prune) call self%anchor%prune(self%f_wleb_anchor)
       if (self%ctx%verbosity(4)) then
          n_iswig_removed = count(self%anchor%f0 < self%param%finalize%wleb_cut)
          pp = new_prettyprinter(unit=self%ctx%unit)

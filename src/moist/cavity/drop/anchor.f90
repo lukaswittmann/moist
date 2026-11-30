@@ -9,6 +9,7 @@
 !>   model (rotated per component)
 !> - `compute_switching` evaluates the iSwiG widths and switching factors,
 !>   scaled by the component weights
+!> - `prune` switches off the anchors of negligible switching factor `f0`
 !> - `filter` drops anchors whose weight `wleb0*f0` is at or below the cutoff
 !> - `restrict` keeps only listed anchor ids
 module moist_cavity_drop_anchor
@@ -16,6 +17,7 @@ module moist_cavity_drop_anchor
    use mctc_env, only: error_type
    use moist_cavity_drop_gaussian, only: moist_cavity_drop_iswig
    use moist_cavity_grid_type, only: cavity_grid_type
+   use moist_math_smoothstep, only: moist_math_smoothstep_type
    use moist_utils_mem, only: filter_array
    implicit none(type, external)
    private
@@ -40,6 +42,9 @@ module moist_cavity_drop_anchor
       real(wp), allocatable :: xi0(:)
       !> Anchor switching factor (ngrid)
       real(wp), allocatable :: f0(:)
+      !> Slope of the pruned switching factor in the unpruned one,
+      !> `P(f0) + f0*P'(f0)`; allocated by `prune` only (ngrid)
+      real(wp), allocatable :: prune_slope(:)
    contains
       !> Place the plain Lebedev points on every sphere
       procedure :: fill => anchor_fill
@@ -47,6 +52,8 @@ module moist_cavity_drop_anchor
       procedure :: fill_grid => anchor_fill_grid
       !> Evaluate the iSwiG widths and switching factors
       procedure :: compute_switching => anchor_compute_switching
+      !> Switch off anchors of negligible switching factor
+      procedure :: prune => anchor_prune
       !> Drop anchors at or below the weight cutoff (pre-filter)
       procedure :: filter => anchor_filter
       !> Keep only the anchors with listed ids
@@ -64,7 +71,7 @@ contains
    !>   `c_i + r_i u_j` with `u_j` the node of the component's node set
    !> - the plain grid gives anchor `(i - 1)*num_leb + j` for Lebedev point
    !>   `j` on sphere `i`, bitwise at `c_i + r_i u_j`
-   !> - widths and switching factors of a previous grid are dropped
+   !> - widths, switching factors and prune slopes of a previous grid are dropped
    !>
    !> @param[inout] self    anchor grid
    !> @param[in]    centers sphere centers, bohr (3, nsph)
@@ -100,6 +107,7 @@ contains
       allocate (self%id(self%ngrid), source=0)
       if (allocated(self%xi0)) deallocate (self%xi0)
       if (allocated(self%f0)) deallocate (self%f0)
+      if (allocated(self%prune_slope)) deallocate (self%prune_slope)
 
       do i = 1, nsph
          do icomp = grid%sph_first(i), grid%sph_first(i + 1) - 1
@@ -182,6 +190,7 @@ contains
       allocate (self%xi0(self%ngrid), source=0.0_wp)
       if (allocated(self%f0)) deallocate (self%f0)
       allocate (self%f0(self%ngrid), source=1.0_wp)
+      if (allocated(self%prune_slope)) deallocate (self%prune_slope)
 
       !$omp parallel num_threads(nthreads) default(shared) private(i)
       !$omp do schedule(static)
@@ -200,6 +209,41 @@ contains
       end if
 
    end subroutine anchor_compute_switching
+
+   !> Switch off anchors of negligible switching factor
+   !>
+   !> - `f0 <- f0*P(f0)`, so `f0` goes smoothly to zero and an anchor below
+   !>   the switch's off-edge has `f0 = 0`, which the pre-filter removes
+   !> - on `f0` alone, not the weight `wleb0*f0`, so a level means the same on
+   !>   every grid size
+   !> - every branch of an anchor shares `f0`, so the branch weights do not see
+   !>   the switch
+   !> - stores the slope `P(f0) + f0*P'(f0)` of the pruned factor in the
+   !>   unpruned one, which scales the iSwiG nuclear derivatives
+   !>
+   !> @param[inout] self    anchor grid after `compute_switching`
+   !> @param[in]    f_prune prune switch on the switching factor
+   subroutine anchor_prune(self, f_prune)
+      !> Anchor grid
+      class(drop_anchor_type), intent(inout) :: self
+      !> Prune switch on the switching factor
+      class(moist_math_smoothstep_type), intent(in) :: f_prune
+
+      !> Anchor index
+      integer :: i
+      !> Unpruned switching factor, the switch's value and slope
+      real(wp) :: f, p, dp
+
+      if (allocated(self%prune_slope)) deallocate (self%prune_slope)
+      allocate (self%prune_slope(self%ngrid))
+      do i = 1, self%ngrid
+         f = self%f0(i)
+         call f_prune%eval(f, p, dp)
+         self%f0(i) = f*p
+         self%prune_slope(i) = p + f*dp
+      end do
+
+   end subroutine anchor_prune
 
    !> Drop anchors whose weight `wleb0*f0` is at or below the cutoff
    !>
@@ -232,6 +276,7 @@ contains
       call filter_array(self%xyz, nold, keep, nvalid)
       call filter_array(self%wleb0, nold, keep, nvalid)
       call filter_array(self%f0, nold, keep, nvalid)
+      call filter_array(self%prune_slope, nold, keep, nvalid)
       call filter_array(self%xi0, nold, keep, nvalid)
       call filter_array(self%owner, nold, keep, nvalid)
       call filter_array(self%comp, nold, keep, nvalid)
@@ -279,6 +324,7 @@ contains
       call filter_array(self%xyz, nold, keep, nvalid)
       call filter_array(self%wleb0, nold, keep, nvalid)
       call filter_array(self%f0, nold, keep, nvalid)
+      call filter_array(self%prune_slope, nold, keep, nvalid)
       call filter_array(self%xi0, nold, keep, nvalid)
       call filter_array(self%owner, nold, keep, nvalid)
       call filter_array(self%comp, nold, keep, nvalid)
@@ -302,6 +348,7 @@ contains
       if (allocated(self%wleb0)) deallocate (self%wleb0)
       if (allocated(self%xi0)) deallocate (self%xi0)
       if (allocated(self%f0)) deallocate (self%f0)
+      if (allocated(self%prune_slope)) deallocate (self%prune_slope)
 
    end subroutine anchor_clear
 

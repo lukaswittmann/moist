@@ -2,6 +2,7 @@
 !>
 !> - `fill`: Lebedev layout on every sphere
 !> - `compute_switching`: iSwiG limits of isolated and buried anchors
+!> - `prune`: switch on `f0` and its slope
 !> - `filter`: the pre-filter compacts every anchor array with one permutation
 !> - Lebedev rule: a cavity refuses a rule with negative weights for its anchors
 !> - run context: a cavity borrows the caller's context
@@ -17,6 +18,7 @@ module test_cavity_drop_anchor
    use moist_cavity_drop_lsf_svdw, only: moist_cavity_drop_lsf_svdw_type
    use moist_cavity_drop_parameters, only: moist_cavity_drop_parameters_type
    use moist_context, only: moist_context_type, new_context
+   use moist_math_smoothstep, only: moist_math_smoothstep_sigmoid_type, new_smoothstep_sigmoid
    use moist_math_grid_angular_grid, only: moist_math_grid_angular_type, new_lebedev_grid
    use moist_radii, only: default_cpcm_radii
    use testdrive, only: new_unittest, unittest_type, error_type, check, test_failed
@@ -53,6 +55,8 @@ contains
                   new_unittest("switching_isolated_spheres", test_switching_isolated), &
                   new_unittest("switching_buried_and_exposed", test_switching_buried_exposed), &
                   new_unittest("prefilter_drops_buried_anchors", test_prefilter_drops_buried), &
+                  new_unittest("prune_values_and_slope", test_prune_values_slope), &
+                  new_unittest("prune_then_filter", test_prune_then_filter), &
                   new_unittest("filter_permutation_consistency", test_filter_permutation), &
                   new_unittest("filter_compacts_every_array", test_filter_size_audit), &
                   new_unittest("filter_cutoff_boundary", test_filter_cutoff_boundary), &
@@ -126,8 +130,8 @@ contains
 
    end subroutine test_fill_sphere_layout
 
-   !> A refill drops widths and switching values of the previous grid, so a
-   !> stale `f0` of another length never reaches the pre-filter
+   !> A refill drops widths, switching values and prune slopes of the previous
+   !> grid, so a stale `f0` of another length never reaches the pre-filter
    subroutine test_fill_drops_stale_switching(error)
       !> Error handle
       type(error_type), allocatable, intent(out) :: error
@@ -145,6 +149,7 @@ contains
       call anchors%fill(centers, radii, leb%points, leb%weights)
       allocate (anchors%xi0(anchors%ngrid), source=1.0_wp)
       allocate (anchors%f0(anchors%ngrid), source=1.0_wp)
+      allocate (anchors%prune_slope(anchors%ngrid), source=1.0_wp)
 
       call anchors%fill(centers(:, 1:1), radii(1:1), leb%points, leb%weights)
 
@@ -153,6 +158,8 @@ contains
       call check(error, .not. allocated(anchors%xi0), "stale widths dropped")
       if (allocated(error)) return
       call check(error, .not. allocated(anchors%f0), "stale switching values dropped")
+      if (allocated(error)) return
+      call check(error, .not. allocated(anchors%prune_slope), "stale prune slopes dropped")
       if (allocated(error)) return
       call check_anchor_sizes(error, anchors, NLEB, with_switching=.false.)
 
@@ -265,6 +272,97 @@ contains
       call check(error, n_exposed_after, n_exposed_before, "every exposed anchor survives")
 
    end subroutine test_prefilter_drops_buried
+
+   !* ================================================================================= *!
+   !*                              drop_anchor_type%prune                               *!
+   !* ================================================================================= *!
+
+   !> The prune scales `f0` by `P(f0)` and stores the slope of the pruned factor
+   !>
+   !> - below the band `f0 = 0`, above it `f0` and slope 1 are kept
+   !> - inside it `f0*P(f0)` and a slope matching central differences of
+   !>   the pruned factor in the unpruned one
+   subroutine test_prune_values_slope(error)
+      !> Error handle
+      type(error_type), allocatable, intent(out) :: error
+
+      real(wp), parameter :: P_OFF = 1.0e-6_wp, P_ON = 1.0e-4_wp
+      real(wp), parameter :: STEP = 1.0e-6_wp, SLOPE_TOL = 1.0e-8_wp
+      integer, parameter :: n = 6
+      type(drop_anchor_type) :: anchors
+      type(moist_math_smoothstep_sigmoid_type) :: f_prune
+      real(wp) :: wleb0(n), f0(n), fp, fm, fd, p
+      integer :: i, n_band
+
+      ! Switching factors below, inside (three) and above the band; the
+      ! Lebedev weight does not enter
+      wleb0 = 0.04_wp
+      f0 = [5.0e-7_wp, 3.0e-5_wp, 5.0e-5_wp, 8.0e-5_wp, 0.5_wp, 1.0_wp]
+      call new_smoothstep_sigmoid(f_prune, P_OFF, P_ON)
+      call build_anchors(anchors, n, wleb0, f0)
+      call anchors%prune(f_prune)
+
+      call check(error, allocated(anchors%prune_slope), "prune slope allocated")
+      if (allocated(error)) return
+      call check(error, size(anchors%prune_slope), n, "one prune slope per anchor")
+      if (allocated(error)) return
+
+      n_band = 0
+      do i = 1, n
+         p = f_prune%f0(f0(i))
+         call check(error, anchors%f0(i), f0(i)*p, "pruned f0", thr=1.0e-15_wp, rel=.true.)
+         if (allocated(error)) return
+         if (p == 0.0_wp) then
+            call check(error, anchors%f0(i) == 0.0_wp, "anchor below the band switched off")
+         else if (p == 1.0_wp) then
+            call check(error, anchors%f0(i) == f0(i) .and. anchors%prune_slope(i) == 1.0_wp, &
+                       "anchor above the band untouched")
+         else
+            n_band = n_band + 1
+            fp = f0(i)*(1.0_wp + STEP)
+            fm = f0(i)*(1.0_wp - STEP)
+            fd = (fp*f_prune%f0(fp) - fm*f_prune%f0(fm))/(2.0_wp*STEP*f0(i))
+            call check(error, anchors%prune_slope(i), fd, "prune slope against differences", &
+                       thr=SLOPE_TOL, rel=.true.)
+         end if
+         if (allocated(error)) return
+      end do
+      call check(error, n_band >= 2, "fixture has anchors inside the band")
+
+   end subroutine test_prune_values_slope
+
+   !> The pre-filter after the prune removes the switched-off anchors and
+   !> carries each survivor's prune slope with it
+   subroutine test_prune_then_filter(error)
+      !> Error handle
+      type(error_type), allocatable, intent(out) :: error
+
+      integer, parameter :: n = 5
+      type(drop_anchor_type) :: anchors
+      type(moist_math_smoothstep_sigmoid_type) :: f_prune
+      real(wp) :: wleb0(n), f0(n), slope(n)
+      integer :: nremoved
+
+      wleb0 = 0.04_wp
+      ! Anchors 1 and 4 below the band, 2 and 5 inside, 3 above
+      f0 = [5.0e-7_wp, 5.0e-5_wp, 1.0_wp, 5.0e-7_wp, 8.0e-5_wp]
+      call new_smoothstep_sigmoid(f_prune, 1.0e-6_wp, 1.0e-4_wp)
+      call build_anchors(anchors, n, wleb0, f0)
+      call anchors%prune(f_prune)
+      slope = anchors%prune_slope
+
+      call anchors%filter(1.0e-12_wp, nremoved)
+
+      call check(error, nremoved, 2, "anchors below the band removed")
+      if (allocated(error)) return
+      call check(error, size(anchors%prune_slope), 3, "prune slope compacted")
+      if (allocated(error)) return
+      call check(error, all(anchors%prune_slope == slope([2, 3, 5])), "prune slopes follow their anchors")
+      if (allocated(error)) return
+      call check(error, all(anchors%id == [itag(SLOT_ID, 2), itag(SLOT_ID, 3), itag(SLOT_ID, 5)]), &
+                 "survivors keep their ids")
+
+   end subroutine test_prune_then_filter
 
    !* ================================================================================= *!
    !*                              drop_anchor_type%filter                              *!

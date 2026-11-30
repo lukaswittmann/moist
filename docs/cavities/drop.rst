@@ -267,7 +267,7 @@ Numerical Tolerance
    - projection convergence ``proj_tol``, :math:`\varepsilon`
    - branch-degeneracy separation, :math:`10\,\varepsilon`, at least ``1e-6`` Bohr
 
-   ``wleb_cut`` does not depend on ``switching.wleb_prune_level``: the prune switch is exactly zero below its switching region, so the points it removes fall under the cut on their own.
+   ``wleb_cut`` does not depend on ``switching.wleb_prune_level``: the prune switch is exactly zero below its switching region, so the anchors and points it removes fall under the cut on their own.
    See :cite:t:`wittmann2026drop`, Supporting Information Sec. C.2.c for the convergence behavior with respect to these thresholds.
 
    A value of ``1.0e-10`` is generally recommended; combined with extremely tight SCF (and/or optimization) settings, a value of ``1.0e-12`` is recommended.
@@ -356,10 +356,12 @@ If desired, near-zero weights can be smoothly attenuated to speed up the computa
 Additionally, it can be used in cases where small weights could cause numerical issues.
 
 ``switching.wleb_prune_level`` (integer, default ``0``)
-   Smoothly switches off points whose Lebedev weight after the closest-point
-   scaling is near zero. The switch is a factor of the gate of the point, so it
-   acts on the switching value :math:`f`. The switch region is derived from the
-   level:
+   Smoothly switches off negligible contributions with one switch :math:`P`, which is applied twice:
+
+   - to every anchor, :math:`f_\mathrm{anchor} \to f_\mathrm{anchor}\,P(f_\mathrm{anchor})`. An anchor below the switch region has no weight and is not projected.
+   - to the gate :math:`g = f_\mathrm{crit} f_\mathrm{foc} f_\mathrm{hor} f_\mathrm{reach}` of every projected point, :math:`g \to g\,P(g)`. A branch whose gate is switched off gives its share to the other branches of its anchor.
+
+   The switch region is derived from the level:
 
    .. list-table::
       :header-rows: 1
@@ -382,6 +384,10 @@ Additionally, it can be used in cases where small weights could cause numerical 
       * - 6
         - :math:`10^{-2}` to :math:`1`
 
+   Both arguments, :math:`f_\mathrm{anchor}` and :math:`g`, lie between 0 and 1.
+   For regular organic molecules at default smoothing, level 4 removes 10 to 15% of the points and changes area and volume by about :math:`10^{-6}` (relative).
+   Each level up removes about 5% more points and raises this change about 100-fold, up to a few percent at level 6.
+   The prune is fully differentiable, so the potential energy surface is as smooth as without it.
 
 Branching
 ---------

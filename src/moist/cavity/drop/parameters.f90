@@ -162,8 +162,9 @@ module moist_cavity_drop_parameters
 
       !* ------------------------------ Weight switching ------------------------------ *!
 
-      !> Smooth switching on final Lebedev weights before the branch filter; the
-      !> switch edges in `finalize` are derived from the level
+      !> Smooth prune switch `P` on the switching factor of an anchor, `f0*P(f0)`, and on
+      !> the gate `g` of a point, `g*P(g)`; the switch edges in `finalize` are
+      !> derived from the level
       !>
       !> - Level 0: disabled (default)
       !> - Level 1: off at 1E-12, on at 1E-10
