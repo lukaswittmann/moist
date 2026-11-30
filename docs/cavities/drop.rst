@@ -304,7 +304,7 @@ Surface Projection
         - Reference calculations; most expensive
 
    Higher levels find more branches in concave regions at a higher cost; seeder spacing, refinement and seed filters follow from the level.
-   A search never goes beyond ``branching.reach_off`` and ends at the branch window behind the nearest fully open point (reach gate ``branching.reach_on`` / ``branching.reach_off``, see `Settings`_).
+   A search never goes beyond ``branching.reach_off`` and ends at the branch window behind the nearest fully open point (reach gate ``branching.reach_on`` / ``branching.reach_off``, see `Branching`_).
    The seed lattice only supplies starting points for the Newton solves: every point is an exact projection onto :math:`S=0`, and the level only decides which branches are found.
 
    .. dropdown:: How the branch search works
@@ -349,6 +349,78 @@ Surface Projection
    Weight :math:`w_a` of the anchor term :math:`\tfrac{1}{2} w_a \|\mathbf r - \mathbf r^\circ\|^2` in the projection objective.
    This should not be changed.
 
+Branching
+---------
+
+In concave regions, the local closest-point problem of an anchor can have several solutions (constrained local minima), e.g., one on each wall of a groove.
+DROP keeps every solution that carries weight as a separate point (branch) and shares the weight of the anchor among them.
+How branches are found is set by the projection level (see `Surface Projection`_).
+
+Every point carries a gate :math:`g = f_\mathrm{crit} f_\mathrm{foc} f_\mathrm{hor} f_\mathrm{reach}` between 0 and 1 (replaced by :math:`g\,P(g)` when weight pruning is enabled, see `Weight Pruning`_).
+Each factor is a :math:`C^\infty` smoothstep that equals 0 at and beyond its ``off`` edge, equals 1 at and beyond its ``on`` edge (flat at both plateaus), and closes the point where it must not carry weight:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 12 30 33 25
+
+   * - Switch
+     - Argument
+     - Closes the point
+     - Band (off / on)
+   * - :math:`f_\mathrm{crit}`
+     - gradient norm :math:`\lVert\nabla S\rVert`
+     - near critical points of :math:`S`, where the normal is undefined
+     - ``switching.w_0ls_off`` / ``w_0ls_on`` (``0.1`` / ``0.6``)
+   * - :math:`f_\mathrm{foc}`
+     - focal margin :math:`\min_{a=1,2}\bigl(1 - (\mathbf r - \mathbf r^\circ)\cdot\mathbf n_\mathrm{surf}\,\kappa_a\bigr)` (principal curvatures :math:`\kappa_a`; one on a flat surface, zero at a focal point)
+     - near a focal point of the anchor, where the area scaling diverges
+     - ``switching.w_0tra_off`` / ``w_0tra_on`` (``0.2`` / ``0.6``)
+   * - :math:`f_\mathrm{hor}`
+     - signed :math:`\mathbf n_\mathrm{surf}\cdot\mathbf n_\mathrm{sph}`
+     - where the surface normal turns tangent to the anchor sphere or points into it
+     - ``switching.w_0hor_off`` / ``w_0hor_on`` (``0`` / ``0.15``)
+   * - :math:`f_\mathrm{reach}`
+     - projection distance :math:`p` (Bohr)
+     - far from the anchor
+     - ``branching.reach_off`` / ``reach_on`` (``5.67`` / ``3.78``)
+
+These settings should generally not be changed.
+
+The branches of an anchor share its weight according to their projection distances :math:`p_i` and gates :math:`g_i`.
+Each closer branch :math:`j` attenuates a more distant branch :math:`i` by the fraction :math:`g_j\,[1 - h(x_i - x_j)]` before normalization.
+Here, :math:`x_i = (p_i^2 + \Delta p^2/4)^{1/2}` is a smoothed distance, and :math:`h(d)` is a :math:`C^\infty` smoothstep equal to 1 for :math:`d \le 0`, 0 for :math:`d \ge \Delta p` (``branching.dpdist_max``), and :math:`\eta(1 - t)/[\eta(t) + \eta(1 - t)]` with :math:`t = d/\Delta p` and :math:`\eta(t) = e^{-1/t}` on :math:`(0, \Delta p)`, so all derivatives vanish at both edges.
+The branch weights then read
+
+.. math::
+
+   w_i = \frac{g_i a_i}{\sum_k g_k a_k + \prod_k (1 - g_k)},
+   \qquad
+   a_i = \prod_{j \neq i} \bigl[1 - g_j\,\bigl(1 - h(x_i - x_j)\bigr)\bigr],
+
+and have the following properties:
+
+- The residual term :math:`\prod_k (1 - g_k)` represents the unallocated share when no branch is fully open, ensuring the denominator is at least 1 everywhere and :math:`w_i \le g_i`. The weights sum to 1 whenever at least one branch is fully open (:math:`\prod_k (1 - g_k) = 0`), and to less than 1 when all branches are only partly open. In particular, a single branch has :math:`w = g`, and fully open branches at the same distance share equally.
+- At distance excess :math:`\Delta p` or more in :math:`x` behind a partly open branch :math:`j`, a more distant branch carries the attenuation factor :math:`1 - g_j` in :math:`a_i`; when all active branches are separated by at least :math:`\Delta p` in :math:`x`, the denominator is 1 and the weights reduce to front-to-back compositing, :math:`w_i = g_i \prod_{x_j < x_i} (1 - g_j)`. (If multiple branches behind :math:`j` lie within :math:`\Delta p` of each other, the global denominator exceeds 1 and shifts some weight toward that cluster.) As a gate closes, its weight passes continuously to the branches behind it.
+- A branch with :math:`x_i - x_j \ge \Delta p` behind a fully open branch :math:`j` (:math:`g_j = 1`) has zero weight, and—because :math:`g_j` is flat at 1—neither the values nor the geometric derivatives of the remaining weights depend on it. The branch search therefore stops at the corresponding projection distance :math:`p_\mathrm{max}(p_j) = \bigl[(\sqrt{p_j^2 + \Delta p^2/4} + \Delta p)^2 - \Delta p^2/4\bigr]^{1/2}`.
+- A branch with a closed gate (:math:`g_j = 0`) takes no weight and gives none; because the gates are flat at 0, leaving it out is exact for both values and derivatives.
+- The smoothing in :math:`x` removes the cusp of :math:`p` where an anchor crosses the surface (:math:`p = 0`). Because :math:`x_i - x_j < p_i - p_j` for all finite distances, the window in :math:`p` is wider than :math:`\Delta p`—up to :math:`\sqrt{2}\,\Delta p` at :math:`p_j = 0`, approaching :math:`\Delta p` for :math:`p_j \gg \Delta p`.
+
+The branch weight enters the switching factor of the point, :math:`f_i = f_\mathrm{anchor} w_i`, while its quadrature weight :math:`w_{\mathrm{leb},i}` stays geometric (keeping the Gaussian widths finite as a branch fades out).
+A branch whose effective quadrature weight :math:`w_{\mathrm{leb},i} f_i` falls at or below ``wleb_cut`` is removed, and the weights of the remaining branches are re-formed until every surviving branch exceeds the cut.
+Points closer than the branch-degeneracy separation (or resolution, see `Numerical Tolerance`_) are merged into one branch.
+Provided the projection level finds every branch carrying weight (in particular at levels 3 and 4; level 2 skips the search for fully open local points within 0.5 Bohr and uses approximate seed filters), branches appear and disappear continuously, so all cavity properties stay continuously differentiable when the number of branches changes.
+
+``branching.dpdist_max`` (real, default ``0.2``)
+   Distance window :math:`\Delta p` in Bohr (in the smoothed coordinate :math:`x`): a branch with :math:`x_i - x_j \ge \Delta p` behind a fully open branch has zero weight (corresponding to :math:`\sqrt{2}\,\Delta p` in :math:`p` at the surface and approaching :math:`\Delta p` at large :math:`p`).
+   It also bounds the branch search behind a fully open point, so a wider window searches further and keeps more distant branches; note, however, that at ``projection.level = 2`` anchors with a fully open local point within 0.5 Bohr are not searched regardless of ``dpdist_max``, so widening the window affects those anchors only at level 3 or 4.
+   A zero window lets a closer branch attenuate every more distant one by its full gate :math:`g_j` (factor :math:`1 - g_j`); the weights are then a step in the distance and not differentiable.
+
+``branching.reach_on`` and ``branching.reach_off`` (real, defaults ``3.78`` and ``5.67``)
+   Projection distances in Bohr (about 2 and 3 Å) between which the reach gate closes.
+   No point beyond ``reach_off`` carries weight, so it bounds the search of every anchor and makes the projection semi-local.
+   If the reach gate removes more than 0.1% of the cavity area, MOIST emits a warning suggesting a longer reach.
+   The two must satisfy :math:`0 <` ``reach_on`` :math:`<` ``reach_off``.
+
 Weight Pruning
 --------------
 
@@ -359,7 +431,7 @@ Additionally, it can be used in cases where small weights could cause numerical 
    Smoothly switches off negligible contributions with one switch :math:`P`, which is applied twice:
 
    - to every anchor, :math:`f_\mathrm{anchor} \to f_\mathrm{anchor}\,P(f_\mathrm{anchor})`. An anchor below the switch region has no weight and is not projected.
-   - to the gate :math:`g = f_\mathrm{crit} f_\mathrm{foc} f_\mathrm{hor} f_\mathrm{reach}` of every projected point, :math:`g \to g\,P(g)`. A branch whose gate is switched off gives its share to the other branches of its anchor.
+   - to the gate :math:`g = f_\mathrm{crit} f_\mathrm{foc} f_\mathrm{hor} f_\mathrm{reach}` of every projected point (see `Branching`_), :math:`g \to g\,P(g)`. A branch whose gate is switched off gives its share to the other branches of its anchor.
 
    The switch region is derived from the level:
 
@@ -388,11 +460,6 @@ Additionally, it can be used in cases where small weights could cause numerical 
    For regular organic molecules at default smoothing, level 4 removes 10 to 15% of the points and changes area and volume by about :math:`10^{-6}` (relative).
    Each level up removes about 5% more points and raises this change about 100-fold, up to a few percent at level 6.
    The prune is fully differentiable, so the potential energy surface is as smooth as without it.
-
-Branching
----------
-
-.. TODO: add docs once paper with figures is done
 
 Spatial Screening
 -----------------
