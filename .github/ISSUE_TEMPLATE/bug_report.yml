@@ -69,7 +69,7 @@ body:
       description: >-
         As printed in the output banner, by `moist --version`, or by
         `moist.__version__`. Inside a host program, the version in the host output
-      placeholder: 1.2.1-alpha
+      placeholder: 2.0.0-alpha
     validations:
       required: true
   - type: input

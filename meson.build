@@ -1,7 +1,7 @@
 project(
   'moist',
   'fortran',
-  version: '1.2.1-alpha',
+  version: '2.0.0-alpha',
   license: 'MPL-2.0',
   meson_version: '>=0.57',
   default_options: [

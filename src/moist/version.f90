@@ -8,10 +8,10 @@ module moist_version
    public :: get_moist_version
 
    !> String representation of the moist version
-   character(len=*), parameter :: moist_version_string = "1.2.1-alpha"
+   character(len=*), parameter :: moist_version_string = "2.0.0-alpha"
 
    !> Numeric representation of the moist version
-   integer, parameter :: moist_version_compact(3) = [1, 2, 1]
+   integer, parameter :: moist_version_compact(3) = [2, 0, 0]
 
 contains
 
