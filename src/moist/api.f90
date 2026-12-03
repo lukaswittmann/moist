@@ -134,7 +134,7 @@ module moist_api
       real(c_double) :: branch_reach_off
       !> Horizon switch off-edge, in the signed `n_surf . n_sph`
       real(c_double) :: w_0hor_off
-      !> Horizon switch on-edge; zero switches the horizon factor off
+      !> Horizon switch on-edge, in the signed `n_surf . n_sph`
       real(c_double) :: w_0hor_on
    end type api_drop_options_v1_0
 

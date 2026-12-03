@@ -170,8 +170,7 @@ contains
    !> - the gate is zero below the band, one above it, strictly between inside and growing
    !>   with the cosine; the band is on the signed cosine, so a normal pointing into the
    !>   anchor sphere closes the gate
-   !> - the band comes from the parameters; `w_0hor_on = 0` switches it off, which leaves a
-   !>   grazing point fully open, with its small area scaling
+   !> - band comes from the parameters
    subroutine test_horizon_gate(error)
       !> Error handle
       type(error_type), allocatable, intent(out) :: error
@@ -205,17 +204,6 @@ contains
                  "the gate rises strictly inside the horizon band")
       if (allocated(error)) return
       call check(error, w_f(4) == 1.0_wp .and. w_f(5) == 1.0_wp, "the gate is fully open above the horizon band")
-      if (allocated(error)) return
-
-      !> Switched off through the parameters
-      call horizon_switch(C_OFF, 0.0_wp, f_hor, error)
-      if (allocated(error)) return
-      g = [sqrt(1.0_wp - cosines(1)**2), 0.0_wp, cosines(1)]
-      call flat_gate(g, f_hor, jac, w_f(1), error)
-      if (allocated(error)) return
-      call check(error, w_f(1) == 1.0_wp, "with the switch off a grazing point is fully open")
-      if (allocated(error)) return
-      call check(error, jac, cosines(1), "and keeps its small area scaling", thr=1.0e-12_wp)
 
    end subroutine test_horizon_gate
 
@@ -1569,32 +1557,32 @@ contains
 
    end subroutine test_project_single_levels
 
-   !> Between two equal atoms the gradient vanishes by symmetry; the local solve
-   !> fails and every level's search finds the two mirror branches
+   !> At the inversion centre of four equal carbons the gradient vanishes by
+   !> symmetry; the local solve fails and every level's search finds the two
+   !> forward-facing mirror branches
    subroutine test_project_midpoint(error)
       !> Error handle
       type(error_type), allocatable, intent(out) :: error
 
+      real(wp), parameter :: RECT_X = 1.15_wp, RECT_Y = 1.60_wp
+      real(wp), parameter :: RECT(3, 4) = reshape([ &
+         -RECT_X, -RECT_Y, 0.0_wp, &
+          RECT_X, -RECT_Y, 0.0_wp, &
+          RECT_X,  RECT_Y, 0.0_wp, &
+         -RECT_X,  RECT_Y, 0.0_wp], [3, 4])
       type(fixture_type) :: fx
       type(projection_worker_type) :: worker
       type(moist_error_type), allocatable :: failed
       real(wp), allocatable :: pts(:, :), pdist(:)
-      real(wp) :: rs, half, anchor(3), s, g(3)
+      real(wp) :: rs, anchor(3), s, g(3)
       integer :: il, level, n, i
       !> Every projection level
       integer, parameter :: levels(4) = [1, 2, 3, 4]
 
-      call build_fixture(fx, single_atom(), error)
+      ! Atoms 1 and 2 have c = +1 and +0.32 against owner 1; atoms 3 and 4 are
+      ! back-facing (c < 0) and closed by the horizon gate
+      call cluster_fixture(fx, RECT, rs, error)
       if (allocated(error)) return
-      call surface_radius(fx, rs, error)
-      if (allocated(error)) return
-
-      half = 2.2_wp*rs
-      call build_fixture(fx, carbon_pair(half), error)
-      if (allocated(error)) return
-      ! The mirror point on the other atom is a backward projection (c = -1),
-      ! which the signed horizon switch closes under defaults
-      fx%param%w_0hor_on = 0.0_wp
       anchor = 0.0_wp
 
       do il = 1, size(levels)
@@ -1610,9 +1598,12 @@ contains
             call check(error, abs(s) < 1.0e-12_wp, "every branch is on the surface")
             if (allocated(error)) return
          end do
-         call check(error, n, 2, "both mirror branches are found")
+         call check(error, n, 2, "both forward-facing mirror branches are found")
          if (allocated(error)) return
-         call check(error, norm2(pts(:, 1) + pts(:, 2)) < POS_THR, "the branches are mirror images")
+         call check(error, abs(pts(1, 1) + pts(1, 2)) < POS_THR &
+                    .and. abs(pts(2, 1) - pts(2, 2)) < POS_THR &
+                    .and. abs(pts(3, 1)) < POS_THR .and. abs(pts(3, 2)) < POS_THR, &
+                    "the branches are mirror images across x = 0")
          if (allocated(error)) return
          call check(error, abs(pdist(1) - pdist(2)) < POS_THR, "and equally far from the anchor")
          if (allocated(error)) return
@@ -1783,33 +1774,32 @@ contains
    !> At the default level a fully open local point seeds its branch window from
    !> the worker's own seed lattice and finds the branch behind it
    !>
-   !> - carbon pair, the anchor on the axis 0.5 Bohr off the midpoint: the local
-   !>   point is the near atom's pole, the far atom's pole 1 Bohr farther lies in
-   !>   a widened window; the horizon switch is off, so both are fully open
+   !> - two separated carbons at `(+-x_c, -y_c, 0)`, anchor shifted along `-x`:
+   !>   both spheres face forward (`c > w_0hor_on`), and the far branch lies
+   !>   inside a widened window behind the near local point
    subroutine test_project_default_window(error)
       !> Error handle
       type(error_type), allocatable, intent(out) :: error
 
+      real(wp), parameter :: PAIR_X = 1.15_wp, PAIR_Y = 1.50_wp, SHIFT_X = 0.8_wp
+      real(wp), parameter :: PAIR(3, 2) = reshape([ &
+         -PAIR_X, -PAIR_Y, 0.0_wp, &
+          PAIR_X, -PAIR_Y, 0.0_wp], [3, 2])
       type(fixture_type) :: fx
       type(projection_worker_type) :: worker
       type(moist_cavity_drop_parameters_type) :: defaults
       type(moist_error_type), allocatable :: failed
       real(wp), allocatable :: pts(:, :), pdist(:)
-      real(wp) :: rs, s, g(3)
+      real(wp) :: rs, s, g(3), gap_ref
       integer :: n, i, seeds
 
-      call build_fixture(fx, single_atom(), error)
+      call cluster_fixture(fx, PAIR, rs, error)
       if (allocated(error)) return
-      call surface_radius(fx, rs, error)
-      if (allocated(error)) return
-      call build_fixture(fx, carbon_pair(2.2_wp*rs), error)
-      if (allocated(error)) return
-      fx%param%w_0hor_on = 0.0_wp
       fx%param%branch%dpdist_max = 2.0_wp
 
       call new_worker(fx, defaults%proj_level, worker, error)
       if (allocated(error)) return
-      call worker%project_anchor(fx%ctx, [-0.5_wp, 0.0_wp, 0.0_wp], 1, n, failed, points=pts, pdist=pdist, &
+      call worker%project_anchor(fx%ctx, [-SHIFT_X, 0.0_wp, 0.0_wp], 1, n, failed, points=pts, pdist=pdist, &
                                  n_seeds=seeds)
       if (allocated(failed)) then
          call test_failed(error, "projection failed: "//failed%message)
@@ -1830,9 +1820,11 @@ contains
          call check(error, abs(s) < 1.0e-12_wp, "every branch is on the surface")
          if (allocated(error)) return
       end do
-      call check(error, norm2(pts(:, 1) + pts(:, 2)) < POS_THR, "the branches are the mirror poles")
+      gap_ref = hypot(PAIR_X*rs + SHIFT_X, PAIR_Y*rs) - hypot(PAIR_X*rs - SHIFT_X, PAIR_Y*rs)
+      call check(error, pts(1, 1)*pts(1, 2) < 0.0_wp, "the two branches sit on opposite spheres")
       if (allocated(error)) return
-      call check(error, abs(abs(pdist(2) - pdist(1)) - 1.0_wp) < POS_THR, "the far pole is 1 Bohr farther")
+      call check(error, abs(abs(pdist(2) - pdist(1)) - gap_ref) < 1.0e-2_wp, &
+                 "the far branch matches the separated-sphere distance gap")
    end subroutine test_project_default_window
 
    !> Level 2 seeds the window of a fully open local point only beyond 0.5 Bohr
@@ -2466,7 +2458,7 @@ contains
    !> Horizon switch of a parameter set with the given edges, as the projection builds it
    !>
    !> @param[in]  w_off Horizon off-edge
-   !> @param[in]  w_on  Horizon on-edge; zero switches it off
+   !> @param[in]  w_on  Horizon on-edge
    !> @param[out] f_hor Horizon switch
    !> @param[out] error Invalid edges
    subroutine horizon_switch(w_off, w_on, f_hor, error)
@@ -2485,7 +2477,7 @@ contains
          call test_failed(error, "parameter setup failed: "//failed%message)
          return
       end if
-      call new_smoothstep_sigmoid(f_hor, param%hor_off, param%hor_on)
+      call new_smoothstep_sigmoid(f_hor, param%w_0hor_off, param%w_0hor_on)
    end subroutine horizon_switch
 
    !> Area scaling and gate of a point on a flat level set, with the other switches open

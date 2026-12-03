@@ -28,7 +28,7 @@ module test_cavity_drop_nuclear_adjoint
    use mctc_env_error, only: mctc_error => error_type
    use mctc_io, only: structure_type, new
    use testdrive, only: new_unittest, unittest_type, error_type, check, test_failed, skip_test
-   use test_helpers, only: get_test_cross, fd6_offsets, get_test_cube, nudge_structure, get_test_forward_pair, &
+   use test_helpers, only: get_test_tetrahedron, fd6_offsets, get_test_cube, nudge_structure, get_test_forward_pair, &
                            get_test_sibling_gate
    use moist_cavity_drop, only: cavity_type_drop, new_cavity_drop
    use test_cavity_drop_fd, only: set_gate_prune_band
@@ -84,9 +84,6 @@ module test_cavity_drop_nuclear_adjoint
 
    !> Below this the reference gradient is too small to carry a relative test
    real(wp), parameter :: VACUITY_THR = 1.0E-6_wp
-
-   !> Branch window for the branching test
-   real(wp), parameter :: BRANCH_DPDIST_MAX = 3.7_wp
 
    !> Branching-width finite-difference step
    real(wp), parameter :: XI_FD_STEP = 1.0E-4_wp
@@ -310,11 +307,11 @@ contains
       !> Error handle
       type(error_type), allocatable, intent(out) :: error
 
-      !> O(h^6) central-difference stencil: with the 79 branched anchors of the
-      !> level-3 cross the O(h^4) truncation error exceeds XI_FD_REL (2.3e-8)
+      !> O(h^6) central-difference stencil keeping truncation below XI_FD_REL on
+      !> the branched level-3 tetrahedron
       integer, parameter :: NSTEP = 6
       !> Coordinate along which the branch weights respond
-      integer, parameter :: FD_ATOM = 5, FD_AXIS = 3
+      integer, parameter :: FD_ATOM = 1, FD_AXIS = 3
       !> Smallest stencil derivative of a branch weight that counts as a response
       real(wp), parameter :: BRANCH_RESPONSE_THR = 1.0E-3_wp
 
@@ -753,7 +750,7 @@ contains
          & "thread-count check must run as a selected test, not inside the suite-level parallel run")
       if (allocated(error)) return
 
-      ! The branching cross: several tiles per thread and multi-row anchors
+      ! Branching tetrahedron: several tiles per thread and multi-row anchors
       call build_fixture(cavity, ctx, .true., error)
       if (allocated(error)) return
       if (cavity%ngrid <= 2*TEAM*surface_tile_width) then
@@ -1823,11 +1820,9 @@ contains
    !> principal curvatures and the off-axis hydrogen removes the residual
    !> rotational symmetry, so no channel is accidentally degenerate
    !>
-   !> The `branching` variant instead uses the five-carbon cross with concave
-   !> seams. Branching needs the projector to find sibling minima, which takes
-   !> a concave seam and multistart projection -- a plain dimer never branches
-   !> at any Lebedev order or branch window -- *and* a window wide enough that
-   !> the siblings keep weight. The caller asserts `branch_count > 1`
+   !> The `branching` variant instead uses the four-carbon tetrahedron around a
+   !> hollow at level 3 (`nleb = 146`) under the default gates and branch window
+   !> -- a plain dimer never branches -- and the caller asserts `branch_count > 1`
    !> actually occurred rather than trusting the configuration
    !>
    !> @param[out]   cavity     Constructed cavity
@@ -1870,7 +1865,7 @@ contains
       real(wp) :: dvec(3)
 
       if (branching) then
-         call get_test_cross(mol)
+         call get_test_tetrahedron(mol)
          ! Add tiny perturbation so we find all branches on all systems
          do iat = 1, mol%nat
             do iaxis = 1, 3
@@ -1923,9 +1918,9 @@ contains
       proj_level_loc = PROJ_LEVEL
       if (branching) then
          proj_level_loc = 3
-         blend_k_loc = 1.0_wp
-         gamma_loc = 1.0_wp
-         nleb_loc = 110
+         blend_k_loc = 5.5_wp
+         gamma_loc = 3.0_wp
+         nleb_loc = 146
       end if
       if (present(prune_level)) prune_loc = prune_level
 
@@ -1944,30 +1939,12 @@ contains
                                                    proj_level=proj_level_loc, &
                                                    wleb_prune_level=prune_loc, &
                                                    do_fine=.true.)
-         ! The cross's siblings are backward projections (normal into the anchor
-         ! sphere, c < 0), which the signed horizon switch closes under defaults
-         if (branching) param%w_0hor_on = 0.0_wp
          call new_cavity_drop(cavity, radius_model=default_cpcm_radii(), lsf_model=svdw_template, &
                               error=cav_error, param=param, ctx=ctx)
       end block
       if (allocated(cav_error)) then
          call test_failed(error, "failed to initialize cavity: "//cav_error%message)
          return
-      end if
-
-      ! The projection finds sibling branches, but none inside the default
-      ! branch window, so every anchor keeps a single row. Widening the window
-      ! lets siblings share, which is what puts the branch channel under test
-      if (branching) then
-         cavity%param%branch%dpdist_max = BRANCH_DPDIST_MAX
-         ! The search window follows the branch window, so recompute the
-         ! derived parameters rather than leaving a stale admissible set
-         call cavity%param%compute_derived(cav_error)
-         if (allocated(cav_error)) then
-            call test_failed(error, "failed to recompute derived parameters: "//cav_error%message)
-            return
-         end if
-         call cavity%branch_weight%init(BRANCH_DPDIST_MAX, cavity%param%phi_alpha)
       end if
 
       call cavity%update(mol, error=cav_error)

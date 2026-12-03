@@ -53,7 +53,7 @@ module moist_cavity_drop_projection_parameters
       !>
       !> - softened below `dpdist_max/2` from the surface, where the window
       !>   widens to `sqrt(2)*dpdist_max`
-      real(wp) :: dpdist_max = 0.2_wp
+      real(wp) :: dpdist_max = 0.35_wp
       !> Projection distance up to which the reach gate of a point is open
       !> (Bohr; about 2 Angstrom, every level set)
       real(wp) :: reach_on = 3.78_wp
@@ -143,16 +143,12 @@ contains
    !> - level 1 seeds only its failed local solves
    !> - level 2 seeds failed local solves, partial/closed gates, and fully open
    !>   local points beyond `0.50` Bohr
-   !> - a back-facing seed leads to a point the horizon switch closes: with the
-   !>   switch off, level 2 leaves the filter out
    !>
-   !> @param[inout] self                Seed-step settings
-   !> @param[in]    level               Projection level
-   !> @param[in]    horizon_closes_back Whether the horizon switch closes back-facing points
-   pure subroutine seed_init_level(self, level, horizon_closes_back)
+   !> @param[inout] self  Seed-step settings
+   !> @param[in]    level Projection level
+   pure subroutine seed_init_level(self, level)
       class(drop_seed_parameters_type), intent(inout) :: self
       integer, intent(in) :: level
-      logical, intent(in) :: horizon_closes_back
 
       ! Every field from the level: nothing of an earlier level stays
       self%seed_size = 1.0_wp
@@ -173,8 +169,10 @@ contains
          self%seed_size = 0.5_wp
          self%filter_cone = .true.
          self%filter_grazing = .true.
-         self%filter_back_facing = horizon_closes_back
+         self%filter_back_facing = .true.
          self%filter_focal = .true.
+      case default
+         ! Level 1 defaults already set above
       end select
    end subroutine seed_init_level
 

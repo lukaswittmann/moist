@@ -138,13 +138,7 @@ module moist_cavity_drop_parameters
       !>   cosine, vanishes
       real(wp) :: w_0hor_off = 0.0_wp
       !> On-edge of horizon weight switching transition
-      !>
-      !> - zero switches the horizon factor off
       real(wp) :: w_0hor_on = 0.15_wp
-      !> Horizon band in use, derived: the explicit one, else a band below
-      !> every cosine when switched off
-      real(wp) :: hor_off = 0.0_wp
-      real(wp) :: hor_on = 0.15_wp
 
       !> Function parameters
       real(wp) :: w_0ls_p = 0.8_wp
@@ -209,7 +203,7 @@ contains
    !> @param[in]    rho_grid_h Grid density kernel length
    !> @param[in]    wleb_prune_level Weight switching level (0=off, 1-6=increasing aggressiveness)
    !> @param[in]    w_0hor_off Horizon switch off-edge
-   !> @param[in]    w_0hor_on Horizon switch on-edge; zero switches it off
+   !> @param[in]    w_0hor_on Horizon switch on-edge
    !> @param[out]   error Invalid setting, or no fitted Born zeta for `nleb`
    subroutine new_moist_cavity_drop_parameters_type(self, &
                                                     nleb, tolerance, proj_maxiter, proj_level, &
@@ -290,8 +284,6 @@ contains
       self%w_0tra_on = fresh%w_0tra_on
       self%w_0hor_off = fresh%w_0hor_off
       self%w_0hor_on = fresh%w_0hor_on
-      self%hor_off = fresh%hor_off
-      self%hor_on = fresh%hor_on
       self%wleb_prune_level = fresh%wleb_prune_level
       ! Density
       self%rho_grid_h = fresh%rho_grid_h
@@ -434,24 +426,14 @@ contains
          call fatal_error(error, "Switch shape parameters w_0ls_p and w_0ls_a must be positive")
          return
       end if
-      !> A zero on-edge switches the horizon factor off, whatever the off-edge
-      if (.not. (self%w_0hor_on == 0.0_wp .or. (self%w_0hor_off >= 0.0_wp &
-                                                .and. self%w_0hor_on > self%w_0hor_off &
-                                                .and. self%w_0hor_on <= 1.0_wp))) then
+      !> Negative off-edge would open back-facing points; equal edges make a step
+      if (.not. (self%w_0hor_off >= 0.0_wp .and. self%w_0hor_on > self%w_0hor_off &
+                 .and. self%w_0hor_on <= 1.0_wp)) then
          call fatal_error(error, "Horizon switch bounds must satisfy 0 <= off < on <= 1")
          return
       end if
-      if (self%w_0hor_on > 0.0_wp) then
-         self%hor_off = self%w_0hor_off
-         self%hor_on = self%w_0hor_on
-      else
-         ! Switched off: a band below every cosine in [-1, 1], factor one, slope zero
-         self%hor_off = -2.0_wp
-         self%hor_on = -1.0_wp
-      end if
-      ! Spacing, refinement and seed filters of the level; the back-facing filter
-      ! only where the horizon switch closes such points
-      call self%seed%init_level(self%proj_level, self%hor_off >= 0.0_wp)
+      ! Spacing, refinement and seed filters of the level
+      call self%seed%init_level(self%proj_level)
 
       !> Grid point adjacency list cutoff from density kernel length
       self%adj_list_grid_cutoff = 4.0_wp*self%rho_grid_h

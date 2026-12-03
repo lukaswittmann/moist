@@ -809,11 +809,9 @@ contains
       call expect_error(error, err, "Horizon switch bounds must satisfy 0 <= off < on <= 1")
    end subroutine test_bad_drop_horizon_bounds
 
-   !> A zero on-edge of the horizon band is accepted and leaves no cosine inside
-   !>
-   !> - The default band is handed on unchanged
-   subroutine test_drop_horizon_off(error)
-      !> Test failure
+   !> Zero horizon on-edge is refused
+   subroutine test_bad_drop_horizon_zero(error)
+      !> Test failure, set only on the expected error
       type(error_type), allocatable, intent(out) :: error
       !> Library error
       type(moist_error), allocatable :: err
@@ -821,20 +819,10 @@ contains
       type(moist_cavity_drop_parameters_type) :: param
 
       call param%init_defaults()
-      call param%compute_derived(err)
-      call check(error,.not. allocated(err), "default horizon band is refused")
-      if (allocated(error)) return
-      call check(error, param%hor_off == param%w_0hor_off .and. param%hor_on == param%w_0hor_on &
-                 .and. param%hor_on > 0.0_wp, "default horizon band is not handed on")
-      if (allocated(error)) return
-
       param%w_0hor_on = 0.0_wp
       call param%compute_derived(err)
-      call check(error,.not. allocated(err), "zero horizon on-edge is refused")
-      if (allocated(error)) return
-      call check(error, param%hor_off < param%hor_on .and. param%hor_on <= -1.0_wp, &
-                 "disabled horizon band still holds cosines")
-   end subroutine test_drop_horizon_off
+      call expect_error(error, err, "Horizon switch bounds must satisfy 0 <= off < on <= 1")
+   end subroutine test_bad_drop_horizon_zero
 
    !> Reversed critical-gradient edges are refused: they would open the gate at
    !> critical points and close it on the regular surface
@@ -1082,9 +1070,8 @@ contains
                  seed2%seed_size < seed1%seed_size, "the spacing does not shrink with the level")
    end subroutine test_drop_seed_follows_level
 
-   !> The seed filters follow the projection level: all four at level 2, the
-   !> tangent cone alone at level 3, none at levels 1 and 4; the back-facing one
-   !> only while the horizon switch is on
+   !> Seed filters follow the projection level: all four at level 2, the
+   !> tangent cone alone at level 3, none at levels 1 and 4
    subroutine test_drop_seed_filters_follow_level(error)
       !> Test failure
       type(error_type), allocatable, intent(out) :: error
@@ -1112,18 +1099,6 @@ contains
                     "seed filters of level "//to_string(level))
          if (allocated(error)) return
       end do
-
-      call param%init_defaults()
-      param%proj_level = 2
-      param%w_0hor_on = 0.0_wp
-      call param%compute_derived(err)
-      if (allocated(err)) then
-         call test_failed(error, err%message)
-         return
-      end if
-      call check(error, param%seed%filter_cone .and. param%seed%filter_grazing .and. param%seed%filter_focal &
-                 .and. .not. param%seed%filter_back_facing, &
-                 "level 2 drops back-facing seeds without the horizon switch")
    end subroutine test_drop_seed_filters_follow_level
 
    !> A non-finite SvdW fade band is refused while the fade is on
@@ -1363,7 +1338,7 @@ contains
          new_unittest("bad_cfc_pair_power", test_bad_cfc_pair_power, should_fail=.true.), &
          new_unittest("bad_drop_batch_size", test_bad_drop_batch_size, should_fail=.true.), &
          new_unittest("bad_drop_horizon_bounds", test_bad_drop_horizon_bounds, should_fail=.true.), &
-         new_unittest("drop_horizon_off", test_drop_horizon_off), &
+         new_unittest("bad_drop_horizon_zero", test_bad_drop_horizon_zero, should_fail=.true.), &
          new_unittest("bad_drop_critical_bounds", test_bad_drop_critical_bounds, should_fail=.true.), &
          new_unittest("bad_drop_focal_bounds", test_bad_drop_focal_bounds, should_fail=.true.), &
          new_unittest("bad_drop_switch_shape", test_bad_drop_switch_shape, should_fail=.true.), &

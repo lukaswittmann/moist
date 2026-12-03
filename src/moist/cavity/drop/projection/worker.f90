@@ -52,8 +52,7 @@
 !> - level 2 shortcut (`level2_window_pdist`) counted in `n_window_skipped`
 !> - other levels refused
 !> - lattice seeder with the level's settings (`seed%init_level`): seeds
-!>   pass all four filters at level 2 (back-facing one only when the horizon
-!>   switch closes such normals), the tangent cone alone at level 3, none at
+!>   pass all four filters at level 2, the tangent cone alone at level 3, none at
 !>   levels 1 and 4
 !> - nothing accepted after the search: `lost`, no row; also `unseeded` when no
 !>   search gave a seed (no surface within the reach)
@@ -391,7 +390,7 @@ contains
       call new_smoothstep_sigmoid(self%f_foc, param%w_0tra_off, param%w_0tra_on, &
                                   p_hi=param%w_0ls_p, a_hi=param%w_0ls_a, p_lo=param%w_0ls_p, &
                                   a_lo=param%w_0ls_a)
-      call new_smoothstep_sigmoid(self%f_hor, param%hor_off, param%hor_on, &
+      call new_smoothstep_sigmoid(self%f_hor, param%w_0hor_off, param%w_0hor_on, &
                                   p_hi=param%w_0ls_p, a_hi=param%w_0ls_a, p_lo=param%w_0ls_p, &
                                   a_lo=param%w_0ls_a)
       ! Falling: open up to `reach_on`, closed from `reach_off`
@@ -403,7 +402,8 @@ contains
       else
          call new_smoothstep_sigmoid(self%f_wleb, 0.0_wp, 1.0_wp)
       end if
-      call self%branch_weight%init(param%branch%dpdist_max, param%phi_alpha, param%branch%sep_cut)
+      call self%branch_weight%init(param%branch%dpdist_max, param%phi_alpha, param%branch%sep_cut, error=error)
+      if (allocated(error)) return
 
       call self%seeder%init(param%seed, error)
       if (allocated(error)) return

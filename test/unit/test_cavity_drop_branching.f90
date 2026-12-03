@@ -50,9 +50,6 @@ module test_cavity_drop_branching
    real(wp), parameter :: PROJ_TOL = 1E-14_wp
    integer, parameter :: PROJ_MAXITER = 50
 
-   !> Branch window for [[test_branching_xyz_totals]] so we have a lot of branching
-   real(wp), parameter :: TOTALS_BRANCH_DPDIST = 2.8_wp
-
    !> Branch weight threshold
    real(wp), parameter :: WEIGHT_THR = 1.0e-14_wp
    !> Objective weight of the branch-weight unit tests, `Phi = (ALPHA/2) pdist^2`
@@ -94,6 +91,11 @@ contains
                   new_unittest("branch_gate_strength", test_branch_gate_strength), &
                   new_unittest("branch_gate_sum", test_branch_gate_sum), &
                   new_unittest("branch_birth", test_branch_birth), &
+                  new_unittest("branch_layer_compositing", test_branch_layer_compositing), &
+                  new_unittest("branch_monotonicity", test_branch_monotonicity), &
+                  new_unittest("branch_pair_closed_form", test_branch_pair_closed_form), &
+                  new_unittest("branch_blocker_gate_column", test_branch_blocker_gate_column), &
+                  new_unittest("branch_large_and_zero_window", test_branch_large_and_zero_window), &
                   new_unittest("closed_sibling_totals", test_closed_sibling_totals), &
                   new_unittest("reach_gate_totals", test_reach_gate_totals), &
                   new_unittest("search_radius_equivalence", test_search_radius_equivalence), &
@@ -121,7 +123,7 @@ contains
    !* ================================================================================= *!
 
    !> With every point open the weights sum to one for every group size, and a
-   !> pair follows the closed form `w_1 = 1/(1 + h)`, `w_2 = h/(1 + h)`
+   !> pair follows the exact quintic convolution `w_1 = 1 - H(d)`, `w_2 = H(d)`
    subroutine test_branch_partition_of_unity(error)
       !> Error handle
       type(error_type), allocatable, intent(out) :: error
@@ -145,12 +147,12 @@ contains
          if (allocated(error)) return
       end do
 
-      !> Pair at a quarter of the window, against the defining exponentials
-      h = ref_pair_factor(0.25_wp)
+      !> Pair at a quarter of the window, against the exact quintic polynomial H(d)
+      h = ref_pair_tail(0.25_wp)
       call bw%weights(phi_at([2.0_wp, 2.0_wp + 0.25_wp*x_max], x_max), open5(1:2), w(1:2))
-      call check(error, w(1), 1.0_wp/(1.0_wp + h), thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
+      call check(error, w(1), 1.0_wp - h, thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
       if (allocated(error)) return
-      call check(error, w(2), h/(1.0_wp + h), thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
+      call check(error, w(2), h, thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
 
    end subroutine test_branch_partition_of_unity
 
@@ -178,39 +180,57 @@ contains
 
    end subroutine test_branch_singletons
 
-   !> Coinciding objectives share by the gates, and the weights are flat in the
-   !> objectives there
+   !> Coinciding objectives share under random-order compositing, with a smooth
+   !> symmetric crossing slope at the tie
    subroutine test_branch_ties(error)
       !> Error handle
       type(error_type), allocatable, intent(out) :: error
 
       type(branch_weight_type) :: bw
-      real(wp), parameter :: g = 0.3125_wp
+      real(wp), parameter :: x_max = 0.3_wp, g = 0.3125_wp
       real(wp), parameter :: open4(4) = 1.0_wp
-      real(wp) :: phi(4), w(4), jac(4, 4), jac_gate(4, 4), w3(3), w2(2)
+      real(wp) :: phi(4), w(4), jac(4, 4), jac_gate(4, 4), w3(3), w2(2), jac2(2, 2), jac_gate2(2, 2)
+      real(wp) :: x_tie, slope_ref
+      integer :: i
 
-      call bw%init(0.3_wp, ALPHA)
+      call bw%init(x_max, ALPHA)
       phi = 0.75_wp
       call bw%weights_jac(phi, open4, w, jac, jac_gate)
-      call check(error, all(w == 0.25_wp), "equal weights at a four-way tie")
+      call check(error, all(w == w(1)) .and. abs(w(1) - 0.25_wp) <= WEIGHT_THR, &
+                 "equal weights at a four-way tie")
       if (allocated(error)) return
-      call check(error, all(jac == 0.0_wp), "vanishing derivative at a four-way tie")
+      call check(error, jac(1, 2) > 0.0_wp &
+                 .and. maxval(abs(jac - transpose(jac))) <= WEIGHT_THR, &
+                 "positive symmetric off-diagonal slope at a four-way tie")
+      if (allocated(error)) return
+      do i = 1, 4
+         call check(error, abs(sum(jac(i, :))) <= WEIGHT_THR, "zero row sum of objective Jacobian at a tie")
+         if (allocated(error)) return
+      end do
+
+      !> Two-way open tie: exact slope `int_0^1 rho(u)^2 du = 10/7` in `s`
+      x_tie = sqrt(2.0_wp*phi(1)/ALPHA + (branch_soft_fraction*x_max)**2)
+      slope_ref = (10.0_wp/7.0_wp)/(x_max*ALPHA*x_tie)
+      call bw%weights_jac(phi(1:2), open4(1:2), w2, jac2, jac_gate2)
+      call check(error, jac2(1, 2), slope_ref, thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
+      if (allocated(error)) return
+      call check(error, jac2(1, 1), -slope_ref, thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
       if (allocated(error)) return
 
       !> Two-way tie at the minimum next to a third sibling inside the window:
       !> the tied pair stays equal and the weights stay finite and normalized
       call bw%weights([0.5_wp, 0.5_wp, 0.6_wp], open4(1:3), w3)
-      call check(error, w3(1) == w3(2) .and. w3(3) < w3(1) .and. w3(3) > 0.0_wp, &
+      call check(error, abs(w3(1) - w3(2)) <= WEIGHT_THR .and. w3(3) < w3(1) .and. w3(3) > 0.0_wp, &
                  "tied pair above the third sibling")
       if (allocated(error)) return
       call check(error, sum(w3), 1.0_wp, thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
       if (allocated(error)) return
 
-      !> An open branch tied with a partly open one: `1/(1 + g)` and `g/(1 + g)`
+      !> An open branch tied with a partly open one: `1 - g/2` and `g/2`
       call bw%weights([0.5_wp, 0.5_wp], [1.0_wp, g], w2)
-      call check(error, w2(1), 1.0_wp/(1.0_wp + g), thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
+      call check(error, w2(1), 1.0_wp - 0.5_wp*g, thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
       if (allocated(error)) return
-      call check(error, w2(2), g/(1.0_wp + g), thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
+      call check(error, w2(2), 0.5_wp*g, thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
 
    end subroutine test_branch_ties
 
@@ -312,7 +332,7 @@ contains
          call bw%weights(phi_of([pdist_near(i), pdist_near(i) + 0.5_wp*x_max]), open2, w)
          w_half(i) = w(2)
       end do
-      call check(error, minval(w_half) > 0.1_wp, "a branch half a window behind shares")
+      call check(error, minval(w_half) > 0.02_wp, "a branch half a window behind shares")
       if (allocated(error)) return
       ! Spread from the softening alone, about 5e-4
       call check(error, maxval(w_half) - minval(w_half) <= 2.0e-3_wp, &
@@ -460,10 +480,9 @@ contains
 
    end subroutine test_branch_gate_strength
 
-   !> The weights never exceed the gates and sum to at most one,
-   !> `1 - prod(1 - g)/Z`: to one when any branch is fully open, the closest
-   !> or one behind it, and to less with only partly open ones; nearly closed
-   !> branches act alone
+   !> The weights never exceed the gates and sum identically to `1 - prod(1 - g)`:
+   !> to one when any branch is fully open, the closest or one behind it, and to
+   !> less with only partly open ones; nearly closed branches act alone
    subroutine test_branch_gate_sum(error)
       !> Error handle
       type(error_type), allocatable, intent(out) :: error
@@ -495,7 +514,7 @@ contains
                  "nearly closed branches do not share")
       if (allocated(error)) return
 
-      !> Bounds on a grid of distances and gates, inside and beyond the window
+      !> Exact sum identity and bounds on a grid of distances and gates
       do i = 0, 4
          do j = 0, 4
             do k = 0, 4
@@ -503,8 +522,8 @@ contains
                gate = [0.25_wp*real(k, wp), 1.0_wp - 0.2_wp*real(j, wp), 0.5_wp + 0.1_wp*real(i, wp)]
                call bw%weights(phi_at(x, 0.4_wp), gate, w)
                call check(error, all(w <= gate + WEIGHT_THR) .and. all(w >= 0.0_wp) &
-                          .and. sum(w) <= 1.0_wp + WEIGHT_THR, &
-                          "weight above its gate or total above one at "//to_string(i)//to_string(j)//to_string(k))
+                          .and. abs(sum(w) - (1.0_wp - product(1.0_wp - gate))) <= WEIGHT_THR, &
+                          "weight bounds or exact sum violated at "//to_string(i)//to_string(j)//to_string(k))
                if (allocated(error)) return
             end do
          end do
@@ -546,6 +565,373 @@ contains
       end do
 
    end subroutine test_branch_birth
+
+   !> Separated layers composite front-to-back without cluster amplification or
+   !> nonlocal coupling: a clustered background does not steal weight from a
+   !> partly open foreground branch
+   subroutine test_branch_layer_compositing(error)
+      !> Error handle
+      type(error_type), allocatable, intent(out) :: error
+
+      type(branch_weight_type) :: bw
+      real(wp), parameter :: x_max = 0.2_wp, g1 = 0.5_wp
+      real(wp) :: x(5), gate(5), w(5), jac(5, 5), jac_gate(5, 5)
+      real(wp) :: w3(3), jac3(3, 3), jac_gate3(3, 3), g_mid
+      integer :: m, i
+
+      call bw%init(x_max, ALPHA)
+
+      !> 1..4 tied background branches behind a partly open foreground branch
+      do m = 1, 4
+         x(1) = 1.0_wp
+         x(2:m + 1) = 1.0_wp + 1.5_wp*x_max
+         gate(1) = g1
+         gate(2:m + 1) = 1.0_wp
+         call bw%weights_jac(phi_at(x(1:m + 1), x_max), gate(1:m + 1), &
+                             w(1:m + 1), jac(1:m + 1, 1:m + 1), jac_gate(1:m + 1, 1:m + 1))
+         call check(error, w(1), g1, thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
+         if (allocated(error)) return
+         call check(error, sum(w(2:m + 1)), 1.0_wp - g1, thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
+         if (allocated(error)) return
+         call check(error, maxval(abs(w(2:m + 1) - (1.0_wp - g1)/real(m, wp))) <= WEIGHT_THR, &
+                    "tied background cluster does not share (1 - g1) equally, m = "//to_string(m))
+         if (allocated(error)) return
+         call check(error, all(jac(1, 1:m + 1) == 0.0_wp) .and. all(jac(1:m + 1, 1) == 0.0_wp), &
+                    "separated background cluster couples to foreground distance, m = "//to_string(m))
+         if (allocated(error)) return
+      end do
+
+      !> Separating two background branches far behind leaves the foreground untouched
+      x(1:3) = [1.0_wp, 2.0_wp, 2.05_wp]
+      gate(1:3) = [g1, 1.0_wp, 1.0_wp]
+      call bw%weights_jac(phi_at(x(1:3), x_max), gate(1:3), w3, jac3, jac_gate3)
+      call check(error, w3(1), g1, thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
+      if (allocated(error)) return
+      call check(error, all(jac3(1, :) == 0.0_wp) .and. all(jac_gate3(1, 2:3) == 0.0_wp), &
+                 "background rearrangement leaks into foreground weight")
+      if (allocated(error)) return
+
+      !> Three separated layers: opening the middle branch does not perturb the front
+      x(1:3) = [1.0_wp, 1.0_wp + 1.5_wp*x_max, 1.0_wp + 3.0_wp*x_max]
+      do i = 0, 4
+         g_mid = 0.25_wp*real(i, wp)
+         call bw%weights_jac(phi_at(x(1:3), x_max), [g1, g_mid, 1.0_wp], w3, jac3, jac_gate3)
+         call check(error, w3(1), g1, thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
+         if (allocated(error)) return
+         call check(error, w3(2), (1.0_wp - g1)*g_mid, thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
+         if (allocated(error)) return
+         call check(error, w3(3), (1.0_wp - g1)*(1.0_wp - g_mid), thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
+         if (allocated(error)) return
+         call check(error, jac_gate3(1, 2) == 0.0_wp, "middle gate perturbs separated front branch")
+         if (allocated(error)) return
+      end do
+
+   end subroutine test_branch_layer_compositing
+
+   !> Monotonicity and coordinate-Jacobian symmetry on an overlapping group:
+   !> moving a branch farther never increases its weight, opening a sibling never
+   !> increases another branch's weight, and `x_l * d w_i / d phi_l` is symmetric
+   subroutine test_branch_monotonicity(error)
+      !> Error handle
+      type(error_type), allocatable, intent(out) :: error
+
+      type(branch_weight_type) :: bw
+      real(wp), parameter :: x_max = 0.5_wp
+      real(wp), parameter :: x(5) = [1.00_wp, 1.09_wp, 1.21_wp, 1.28_wp, 1.41_wp]
+      real(wp), parameter :: gate(5) = [0.65_wp, 0.85_wp, 0.40_wp, 0.90_wp, 0.75_wp]
+      real(wp) :: w(5), jac_phi(5, 5), jac_gate(5, 5)
+      integer :: i, l
+
+      call bw%init(x_max, ALPHA)
+      call bw%weights_jac(phi_at(x, x_max), gate, w, jac_phi, jac_gate)
+
+      do l = 1, 5
+         do i = 1, 5
+            if (i == l) then
+               call check(error, jac_phi(i, i) <= 0.0_wp, "diagonal objective derivative is positive")
+               if (allocated(error)) return
+               call check(error, jac_gate(i, i) >= 0.0_wp, "diagonal gate derivative is negative")
+               if (allocated(error)) return
+            else
+               call check(error, jac_phi(i, l) >= 0.0_wp, "off-diagonal objective derivative is negative")
+               if (allocated(error)) return
+               call check(error, jac_gate(i, l) <= 0.0_wp, "off-diagonal gate derivative is positive")
+               if (allocated(error)) return
+               call check(error, abs(jac_phi(i, l)*x(l) - jac_phi(l, i)*x(i)) <= 1.0e-13_wp, &
+                          "coordinate Jacobian in s is not symmetric")
+               if (allocated(error)) return
+            end if
+         end do
+      end do
+
+   end subroutine test_branch_monotonicity
+
+   !> Cross-check the closed-form 2-branch fast path against the general `n >= 3`
+   !> Gauss-Legendre path (via a closed ghost branch) and finite differences
+   subroutine test_branch_pair_closed_form(error)
+      !> Error handle
+      type(error_type), allocatable, intent(out) :: error
+
+      type(branch_weight_type) :: bw
+      real(wp), parameter :: x_max = 0.4_wp, x_base = 1.5_wp
+      real(wp), parameter :: step_phi = 1.0e-5_wp, step_gate = 1.0e-4_wp
+      real(wp), parameter :: d_list(7) = [0.0_wp, 0.05_wp, 0.25_wp, 0.5_wp, 0.99_wp, 1.0_wp, 1.5_wp]
+      real(wp), parameter :: gate_pairs(2, 9) = reshape([ &
+         1.0_wp, 1.0_wp, &
+         1.0_wp, 0.65_wp, &
+         0.65_wp, 1.0_wp, &
+         0.75_wp, 0.35_wp, &
+         0.0_wp, 0.8_wp, &
+         0.8_wp, 0.0_wp, &
+         1.0_wp, 0.0_wp, &
+         0.0_wp, 1.0_wp, &
+         0.0_wp, 0.0_wp], [2, 9])
+      real(wp) :: x_near, x_far, x2(2), phi2(2), g2(2), x_ghost(4), phi3(3), g3(3)
+      real(wp) :: w2(2), w2_only(2), w_ref(2), jac_phi2(2, 2), jac_gate2(2, 2)
+      real(wp) :: w3(3), w3_only(3), jac_phi3(3, 3), jac_gate3(3, 3)
+      real(wp) :: shifted(2), wp_(2), wm_(2), fd(2), b
+      integer :: id, ig, iord, igh, l
+      character(len=:), allocatable :: tag
+
+      call bw%init(x_max, ALPHA)
+
+      do id = 1, size(d_list)
+         x_near = x_base
+         x_far = x_base + d_list(id)*x_max
+         b = ref_pair_tail(d_list(id))
+         x_ghost = [x_near - 0.3_wp*x_max, 0.5_wp*(x_near + x_far), x_near, x_far + 0.3_wp*x_max]
+
+         do iord = 1, 2
+            if (iord == 1) then
+               x2 = [x_near, x_far]
+            else
+               x2 = [x_far, x_near]
+            end if
+            phi2 = phi_at(x2, x_max)
+
+            do ig = 1, size(gate_pairs, 2)
+               g2 = gate_pairs(:, ig)
+               tag = "d_idx="//to_string(id)//" ord="//to_string(iord)//" g_idx="//to_string(ig)
+
+               call bw%weights(phi2, g2, w2_only)
+               call bw%weights_jac(phi2, g2, w2, jac_phi2, jac_gate2)
+
+               if (iord == 1) then
+                  w_ref = [g2(1)*(1.0_wp - g2(2)*b), g2(2)*(1.0_wp - g2(1)*(1.0_wp - b))]
+               else
+                  w_ref = [g2(1)*(1.0_wp - g2(2)*(1.0_wp - b)), g2(2)*(1.0_wp - g2(1)*b)]
+               end if
+
+               call check(error, maxval(abs(w2_only - w2)) <= WEIGHT_THR, &
+                          "pair weights and weights_jac disagree, "//tag)
+               if (allocated(error)) return
+               call check(error, maxval(abs(w2 - w_ref)) <= WEIGHT_THR, &
+                          "pair weights disagree with analytic B(d), "//tag)
+               if (allocated(error)) return
+
+               ! Cross-check against general n >= 3 GL path using a closed 3rd ghost branch
+               do igh = 1, size(x_ghost)
+                  phi3 = [phi2, phi_at(x_ghost(igh), x_max)]
+                  g3 = [g2, 0.0_wp]
+                  call bw%weights(phi3, g3, w3_only)
+                  call bw%weights_jac(phi3, g3, w3, jac_phi3, jac_gate3)
+
+                  call check(error, w3_only(3) == 0.0_wp .and. maxval(abs(w3_only(1:2) - w3(1:2))) <= WEIGHT_THR, &
+                             "n_open=2 weights fast path disagrees with GL path, "//tag//" ghost="//to_string(igh))
+                  if (allocated(error)) return
+                  call check(error, maxval(abs(w2 - w3(1:2))) <= WEIGHT_THR, &
+                             "pair weights disagree with GL path, "//tag//" ghost="//to_string(igh))
+                  if (allocated(error)) return
+                  call check(error, maxval(abs(jac_phi2 - jac_phi3(1:2, 1:2))) <= WEIGHT_THR, &
+                             "pair jac_phi disagrees with GL path, "//tag//" ghost="//to_string(igh))
+                  if (allocated(error)) return
+                  call check(error, maxval(abs(jac_gate2 - jac_gate3(1:2, 1:2))) <= WEIGHT_THR, &
+                             "pair jac_gate disagrees with GL path, "//tag//" ghost="//to_string(igh))
+                  if (allocated(error)) return
+               end do
+
+               ! Finite-difference check of pair Jacobians in phi and gate
+               do l = 1, 2
+                  shifted = phi2
+                  shifted(l) = phi2(l) + step_phi
+                  call bw%weights(shifted, g2, wp_)
+                  shifted(l) = phi2(l) - step_phi
+                  call bw%weights(shifted, g2, wm_)
+                  fd = (wp_ - wm_)/(2.0_wp*step_phi)
+                  call check(error, maxval(abs(fd - jac_phi2(:, l))) <= 1.0e-7_wp, &
+                             "pair jac_phi disagrees with FD, "//tag//" col="//to_string(l))
+                  if (allocated(error)) return
+
+                  shifted = g2
+                  if (g2(l) <= 0.5_wp) then
+                     shifted(l) = g2(l) + step_gate
+                     call bw%weights(phi2, shifted, wp_)
+                     fd = (wp_ - w2)/step_gate
+                  else
+                     shifted(l) = g2(l) - step_gate
+                     call bw%weights(phi2, shifted, wm_)
+                     fd = (w2 - wm_)/step_gate
+                  end if
+                  call check(error, maxval(abs(fd - jac_gate2(:, l))) <= 1.0e-10_wp, &
+                             "pair jac_gate disagrees with FD, "//tag//" col="//to_string(l))
+                  if (allocated(error)) return
+               end do
+            end do
+         end do
+      end do
+
+   end subroutine test_branch_pair_closed_form
+
+   !> Gate column of a fully open branch: closing it uncovers the branches more
+   !> than a window behind it, which the weights themselves do not see; the
+   !> weights are linear in one gate, so a one-sided difference is exact
+   subroutine test_branch_blocker_gate_column(error)
+      !> Error handle
+      type(error_type), allocatable, intent(out) :: error
+
+      type(branch_weight_type) :: bw
+      real(wp), parameter :: x_max = 0.4_wp, step = 1.0e-3_wp
+      !> Blocker, a sibling inside its window, two behind it, a second blocker
+      real(wp), parameter :: x(5) = 1.0_wp + x_max*[0.0_wp, 0.3_wp, 1.2_wp, 1.6_wp, 1.9_wp]
+      real(wp), parameter :: gate(5) = [1.0_wp, 0.5_wp, 0.6_wp, 0.7_wp, 1.0_wp]
+      real(wp) :: phi(5), w(5), jac_phi(5, 5), jac_gate(5, 5), shifted(5), wm(5), fd(5)
+
+      call bw%init(x_max, ALPHA)
+      phi = phi_at(x, x_max)
+      call bw%weights_jac(phi, gate, w, jac_phi, jac_gate)
+      call check(error, all(w(3:5) == 0.0_wp), "branches behind the blocker carry weight")
+      if (allocated(error)) return
+      call check(error, all(jac_gate(3:5, 1) < -1.0e-3_wp), &
+                 "closing the blocker does not uncover the branches behind it")
+      if (allocated(error)) return
+
+      shifted = gate
+      shifted(1) = gate(1) - step
+      call bw%weights(phi, shifted, wm)
+      fd = (w - wm)/step
+      call check(error, maxval(abs(fd - jac_gate(:, 1))) <= 1.0e-11_wp, &
+                 "gate column of the blocker disagrees with the one-sided difference")
+
+   end subroutine test_branch_blocker_gate_column
+
+   !> High-order cached Gauss-Legendre (`n = 8`, `Q = 24`), subdivided-panel
+   !> fallback (`n = 14`, `q_req = 35 > 32`), and zero-window tie Jacobians
+   !> against central finite differences
+   subroutine test_branch_large_and_zero_window(error)
+      !> Error handle
+      type(error_type), allocatable, intent(out) :: error
+
+      type(branch_weight_type) :: bw
+      real(wp), parameter :: x_max = 0.5_wp, step = 1.0e-5_wp
+      real(wp), parameter :: x8(8) = [1.00_wp, 1.04_wp, 1.09_wp, 1.15_wp, 1.22_wp, 1.29_wp, 1.35_wp, 1.42_wp]
+      real(wp), parameter :: g8(8) = [0.55_wp, 0.80_wp, 0.35_wp, 0.70_wp, 0.60_wp, 0.90_wp, 0.45_wp, 0.50_wp]
+      real(wp), parameter :: x14(14) = [ &
+         1.00_wp, 1.03_wp, 1.06_wp, 1.09_wp, 1.12_wp, 1.15_wp, 1.18_wp, &
+         1.21_wp, 1.24_wp, 1.27_wp, 1.30_wp, 1.33_wp, 1.36_wp, 1.39_wp]
+      real(wp), parameter :: g14(14) = [ &
+         0.40_wp, 0.75_wp, 0.55_wp, 0.85_wp, 0.30_wp, 0.65_wp, 0.50_wp, &
+         0.90_wp, 0.35_wp, 0.70_wp, 0.45_wp, 0.80_wp, 0.60_wp, 0.25_wp]
+      real(wp) :: phi8(8), w8(8), jac8(8, 8), jac_gate8(8, 8), wp8(8), wm8(8), shifted8(8), fd8(8)
+      real(wp) :: phi14(14), w14(14), jac14(14, 14), jac_gate14(14, 14)
+      real(wp) :: wp14(14), wm14(14), shifted14(14), fd14(14), tie14(14), open14(14)
+      real(wp), parameter :: phi0(5) = [0.8_wp, 1.2_wp, 1.2_wp, 1.2_wp, 2.0_wp]
+      real(wp), parameter :: g0(5) = [0.4_wp, 0.6_wp, 0.3_wp, 0.8_wp, 0.7_wp]
+      real(wp) :: w0(5), jac0(5, 5), jac_gate0(5, 5), wp0(5), wm0(5), shifted0(5), fd0(5)
+      real(wp) :: w_eq(3)
+      integer :: l
+
+      !> Eight overlapping branches use cached GL order 24 (`q_req = 20`)
+      call bw%init(x_max, ALPHA)
+      phi8 = phi_at(x8, x_max)
+      call bw%weights_jac(phi8, g8, w8, jac8, jac_gate8)
+      call check(error, sum(w8), 1.0_wp - product(1.0_wp - g8), thr_abs=1.0e-13_wp, thr_rel=1.0e-13_wp)
+      if (allocated(error)) return
+      do l = 1, 8
+         shifted8 = phi8
+         shifted8(l) = phi8(l) + step
+         call bw%weights(shifted8, g8, wp8)
+         shifted8(l) = phi8(l) - step
+         call bw%weights(shifted8, g8, wm8)
+         fd8 = (wp8 - wm8)/(2.0_wp*step)
+         call check(error, maxval(abs(fd8 - jac8(:, l))) <= 1.0e-7_wp, &
+                    "large-group objective Jacobian column "//to_string(l)//" disagrees with FD")
+         if (allocated(error)) return
+
+         shifted8 = g8
+         shifted8(l) = g8(l) + step
+         call bw%weights(phi8, shifted8, wp8)
+         shifted8(l) = g8(l) - step
+         call bw%weights(phi8, shifted8, wm8)
+         fd8 = (wp8 - wm8)/(2.0_wp*step)
+         call check(error, maxval(abs(fd8 - jac_gate8(:, l))) <= 1.0e-8_wp, &
+                    "large-group gate Jacobian column "//to_string(l)//" disagrees with FD")
+         if (allocated(error)) return
+      end do
+
+      !> Fourteen overlapping branches require `q_req = 35 > 32`, subdividing into 2 panels
+      phi14 = phi_at(x14, x_max)
+      call bw%weights(phi14, g14, wp14)
+      call bw%weights_jac(phi14, g14, w14, jac14, jac_gate14)
+      call check(error, maxval(abs(wp14 - w14)) <= WEIGHT_THR, &
+                 "subdivided-panel weights and weights_jac disagree")
+      if (allocated(error)) return
+      call check(error, sum(w14), 1.0_wp - product(1.0_wp - g14), thr_abs=1.0e-13_wp, thr_rel=1.0e-13_wp)
+      if (allocated(error)) return
+      do l = 1, 14
+         shifted14 = phi14
+         shifted14(l) = phi14(l) + step
+         call bw%weights(shifted14, g14, wp14)
+         shifted14(l) = phi14(l) - step
+         call bw%weights(shifted14, g14, wm14)
+         fd14 = (wp14 - wm14)/(2.0_wp*step)
+         call check(error, maxval(abs(fd14 - jac14(:, l))) <= 1.0e-7_wp, &
+                    "subdivided-panel objective Jacobian column "//to_string(l)//" disagrees with FD")
+         if (allocated(error)) return
+
+         shifted14 = g14
+         shifted14(l) = g14(l) + step
+         call bw%weights(phi14, shifted14, wp14)
+         shifted14(l) = g14(l) - step
+         call bw%weights(phi14, shifted14, wm14)
+         fd14 = (wp14 - wm14)/(2.0_wp*step)
+         call check(error, maxval(abs(fd14 - jac_gate14(:, l))) <= 1.0e-8_wp, &
+                    "subdivided-panel gate Jacobian column "//to_string(l)//" disagrees with FD")
+         if (allocated(error)) return
+      end do
+
+      !> Full-interval 14-way open tie (`dt = 1`, `q_req = 35`, 2 panels): exact `1/14`
+      tie14 = 1.0_wp
+      open14 = 1.0_wp
+      call bw%weights(tie14, open14, w14)
+      call check(error, maxval(abs(w14 - 1.0_wp/14.0_wp)) <= WEIGHT_THR, &
+                 "14-way open tie on subdivided panels disagrees with exact 1/14")
+      if (allocated(error)) return
+
+      !> Zero window with a 3-way tie between a closer and a farther layer
+      call bw%init(0.0_wp, ALPHA)
+      call bw%weights_jac(phi0, g0, w0, jac0, jac_gate0)
+      call check(error, sum(w0), 1.0_wp - product(1.0_wp - g0), thr_abs=WEIGHT_THR, thr_rel=WEIGHT_THR)
+      if (allocated(error)) return
+      call check(error, all(jac0 == 0.0_wp), "zero-window objective Jacobian is nonzero")
+      if (allocated(error)) return
+      do l = 1, 5
+         shifted0 = g0
+         shifted0(l) = g0(l) + step
+         call bw%weights(phi0, shifted0, wp0)
+         shifted0(l) = g0(l) - step
+         call bw%weights(phi0, shifted0, wm0)
+         fd0 = (wp0 - wm0)/(2.0_wp*step)
+         call check(error, maxval(abs(fd0 - jac_gate0(:, l))) <= 1.0e-8_wp, &
+                    "zero-window gate Jacobian column "//to_string(l)//" disagrees with FD")
+         if (allocated(error)) return
+      end do
+
+      !> Equal-gate 3-way tie at zero window: `(1 - (1 - g)^3)/3`
+      call bw%weights([1.0_wp, 1.0_wp, 1.0_wp], [0.6_wp, 0.6_wp, 0.6_wp], w_eq)
+      call check(error, maxval(abs(w_eq - (1.0_wp - 0.4_wp**3)/3.0_wp)) <= WEIGHT_THR, &
+                 "equal-gate 3-way tie at zero window disagrees with exact share")
+
+   end subroutine test_branch_large_and_zero_window
 
    !* ================================================================================= *!
    !*                   Gradients of partly open siblings and switch bands              *!
@@ -1582,34 +1968,32 @@ contains
       phi = 0.5_wp*ALPHA*(x**2 - (branch_soft_fraction*x_max)**2)
    end function phi_at
 
-   !> Pair factor from its defining exponentials, `eta(1-t)/(eta(t) + eta(1-t))`
+   !> Exact 2-branch quintic tail share `B(d) = int_0^1 rho(u) F(u - d) du`
    !>
-   !> @param[in] t Coordinate difference over the window, in (0, 1)
-   !> @return    h Pair factor
-   pure function ref_pair_factor(t) result(h)
-      !> Scaled difference
-      real(wp), intent(in) :: t
-      !> Pair factor
+   !> @param[in] d  nonnegative scaled coordinate excess
+   pure function ref_pair_tail(d) result(h)
+      !> Scaled coordinate excess
+      real(wp), intent(in) :: d
+      !> Trailing branch share
       real(wp) :: h
 
-      h = exp(-1.0_wp/(1.0_wp - t))/(exp(-1.0_wp/t) + exp(-1.0_wp/(1.0_wp - t)))
+      real(wp) :: om, om2
 
-   end function ref_pair_factor
+      if (d >= 1.0_wp) then
+         h = 0.0_wp
+      else
+         om = 1.0_wp - d
+         om2 = om*om
+         h = (om2*om2*om2)*(7.0_wp + d*(22.0_wp + d*(27.0_wp + d*(12.0_wp + 2.0_wp*d))))/14.0_wp
+      end if
+
+   end function ref_pair_tail
 
    !* ================================================================================= *!
    !*                                Branching gradients                                *!
    !* ================================================================================= *!
 
-   !> Full derivative suite on a geometry whose anchors actually branch
-   !>
-   !> The five-carbon cross has concave seams where the projection has several
-   !> minima per anchor, so the projector returns siblings. Keeping them alive
-   !> needs two departures from the production settings:
-   !>
-   !> - the siblings are backward projections (`c < 0`), which the signed
-   !>   horizon switch closes; it is switched off
-   !> - a branch window far wider than the production one, beyond which no
-   !>   second point of this fixture falls
+   !> Full derivative suite on a five-carbon cross whose anchors branch under the default gates
    !>
    !> Exercises the branch post-pass, which adds the branch-weight response to
    !> `f1_rA`, `a_i1_rA` and `v1_rA` after the main loop; `wleb1_rA` and
@@ -1622,10 +2006,9 @@ contains
       call get_test_cross(mol)
 
       param = drop_fd_param()
+      param%num_leb = 110
       param%proj_level = 3
-      param%branch%dpdist_max = 7.0_wp
-      param%w_0hor_on = 0.0_wp
-      call check_drop_row_gradient(error, mol, param=param, lsf=drop_fd_svdw(blend_k=1.0_wp, blend_3b=1.0_wp), &
+      call check_drop_row_gradient(error, mol, param=param, lsf=drop_fd_svdw(blend_k=5.5_wp, blend_3b=3.0_wp), &
                                    require_branching=.true., step=STEP_SIZE, noise_floor=.true.)
    end subroutine test_cross_branching
 
@@ -1653,9 +2036,9 @@ contains
    !*                                  Branching totals                                 *!
    !* ================================================================================= *!
 
-   !> Total-area and total-volume gradient test for four carbons in a planar cross plus a central carbon
+   !> Total-area and total-volume gradient test on four carbons around a hollow
    !>
-   !> Wider branch window, so seam anchors keep their siblings; fails if no anchor branches
+   !> Branches under the default gates and branch window; fails if no anchor branches
    subroutine test_branching_xyz_totals(error)
       type(error_type), allocatable, intent(out) :: error
       type(structure_type) :: mol
@@ -1666,20 +2049,17 @@ contains
 
       call new_context(ctx, nthreads=0, verbosity=0)
 
-      call get_test_cross(mol)
+      call get_test_tetrahedron(mol)
 
       allocate (cavity)
       block
          type(moist_cavity_drop_lsf_svdw_type) :: svdw_template
-         call svdw_template%new(param=moist_cavity_drop_lsf_svdw_param_type(blend_k=1.0_wp, &
-            blend_3b=1.0_wp))
-         ! The cross's siblings are backward projections (c < 0), which the
-         ! signed horizon switch closes under defaults
+         call svdw_template%new(param=moist_cavity_drop_lsf_svdw_param_type(blend_k=5.5_wp, &
+            blend_3b=3.0_wp))
          call new_cavity_drop(cavity, radius_model=default_cpcm_radii(), lsf_model=svdw_template, &
             error=cavity_error, param=moist_cavity_drop_parameters_type(num_leb=110, do_fine=.true., &
             tolerance=PROJ_TOL, solve=drop_solve_parameters_type(max_iter=PROJ_MAXITER), &
-            proj_level=3, w_0hor_on=0.0_wp, &
-            branch=drop_branch_parameters_type(dpdist_max=TOTALS_BRANCH_DPDIST)), ctx=ctx)
+            proj_level=3), ctx=ctx)
       end block
       if (allocated(cavity_error)) call test_failed(error, cavity_error%message)
       if (allocated(error)) return

@@ -324,7 +324,7 @@ Surface Projection
         
         - ``cone`` (the anchor lies outside the sample's tangent cone),
         - ``grazing`` (the anchor sees the patch edge-on), 
-        - ``back_facing`` (the normal points into the anchor's sphere, only with the horizon switch on), and 
+        - ``back_facing`` (the normal points into the anchor's sphere), and 
         - ``focal`` (beyond both focal centers of the patch).
         
         Level 2 uses all four, level 3 ``cone`` alone. The filters are first order in the lattice spacing and can drop the only seed of a point, so level 4 uses none.
@@ -386,23 +386,31 @@ Each factor is a :math:`C^\infty` smoothstep that equals 0 at and beyond its ``o
 
 These settings should generally not be changed.
 
-The branches of an anchor share its weight according to their projection distances :math:`p_i` and gates :math:`g_i`.
-Each closer branch :math:`j` attenuates a more distant branch :math:`i` by the fraction :math:`g_j\,[1 - h(x_i - x_j)]` before normalization.
-Here, :math:`x_i = (p_i^2 + \Delta p^2/4)^{1/2}` is a smoothed distance, and :math:`h(d)` is a :math:`C^\infty` smoothstep equal to 1 for :math:`d \le 0`, 0 for :math:`d \ge \Delta p` (``branching.dpdist_max``), and :math:`\eta(1 - t)/[\eta(t) + \eta(1 - t)]` with :math:`t = d/\Delta p` and :math:`\eta(t) = e^{-1/t}` on :math:`(0, \Delta p)`, so all derivatives vanish at both edges.
-The branch weights then read
+The branches of an anchor share its weight according to their projection distances :math:`p_i` and gates :math:`g_i` by expected front-to-back compositing under independent bounded distance smearing.
+With the smoothed distance :math:`x_i = (p_i^2 + \Delta p^2/4)^{1/2}`, scaled coordinate :math:`s_i = x_i / \Delta p` (:math:`\Delta p =` ``branching.dpdist_max``), quintic smoothstep :math:`F(u) = u^3(10 - 15u + 6u^2)` on :math:`(0, 1)` (0 for :math:`u \le 0`, 1 for :math:`u \ge 1`), and density :math:`\rho(u) = F'(u) = 30u^2(1 - u)^2` on :math:`(0, 1)` (0 outside), the branch weights read
 
 .. math::
 
-   w_i = \frac{g_i a_i}{\sum_k g_k a_k + \prod_k (1 - g_k)},
-   \qquad
-   a_i = \prod_{j \neq i} \bigl[1 - g_j\,\bigl(1 - h(x_i - x_j)\bigr)\bigr],
+   w_i = g_i \int_0^1 \rho(u) \prod_{j \neq i} \bigl[1 - g_j F(s_i - s_j + u)\bigr]\,\mathrm{d}u.
 
-and have the following properties:
+For the common two-branch case (:math:`s_\mathrm{near} \le s_\mathrm{far}`, separation :math:`d = s_\mathrm{far} - s_\mathrm{near}`), the integral reduces to the closed-form overlap polynomial
 
-- The residual term :math:`\prod_k (1 - g_k)` represents the unallocated share when no branch is fully open, ensuring the denominator is at least 1 everywhere and :math:`w_i \le g_i`. The weights sum to 1 whenever at least one branch is fully open (:math:`\prod_k (1 - g_k) = 0`), and to less than 1 when all branches are only partly open. In particular, a single branch has :math:`w = g`, and fully open branches at the same distance share equally.
-- At distance excess :math:`\Delta p` or more in :math:`x` behind a partly open branch :math:`j`, a more distant branch carries the attenuation factor :math:`1 - g_j` in :math:`a_i`; when all active branches are separated by at least :math:`\Delta p` in :math:`x`, the denominator is 1 and the weights reduce to front-to-back compositing, :math:`w_i = g_i \prod_{x_j < x_i} (1 - g_j)`. (If multiple branches behind :math:`j` lie within :math:`\Delta p` of each other, the global denominator exceeds 1 and shifts some weight toward that cluster.) As a gate closes, its weight passes continuously to the branches behind it.
-- A branch with :math:`x_i - x_j \ge \Delta p` behind a fully open branch :math:`j` (:math:`g_j = 1`) has zero weight, and—because :math:`g_j` is flat at 1—neither the values nor the geometric derivatives of the remaining weights depend on it. The branch search therefore stops at the corresponding projection distance :math:`p_\mathrm{max}(p_j) = \bigl[(\sqrt{p_j^2 + \Delta p^2/4} + \Delta p)^2 - \Delta p^2/4\bigr]^{1/2}`.
-- A branch with a closed gate (:math:`g_j = 0`) takes no weight and gives none; because the gates are flat at 0, leaving it out is exact for both values and derivatives.
+.. math::
+
+   B(d) = \begin{cases}
+      \dfrac{1}{14}(1 - d)^6\bigl(7 + 22d + 27d^2 + 12d^3 + 2d^4\bigr), & 0 \le d < 1, \\[6pt]
+      0, & d \ge 1,
+   \end{cases}
+
+with shadow factors :math:`\gamma_\mathrm{near} = 1 - g_\mathrm{far} B(d)` and :math:`\gamma_\mathrm{far} = 1 - g_\mathrm{near}\bigl(1 - B(d)\bigr)` giving :math:`w_k = g_k \gamma_k`.
+Here :math:`B(0) = \tfrac{1}{2}`, :math:`B(1) = 0`, and the leading :math:`(1 - d)^6` factor directly exhibits :math:`C^5` smoothness at the window edge :math:`d = 1`.
+For three or more branches, the integral is evaluated to machine precision by piecewise Gauss--Legendre integration on the sorted knot intervals :math:`\{s_k, s_k + 1\}`; both paths yield :math:`C^5`-smooth weights with exact analytic derivatives.
+The branch weights have the following properties:
+
+- The weights satisfy :math:`0 \le w_i \le g_i` and sum identically to :math:`\sum_i w_i = 1 - \prod_k (1 - g_k)` without global renormalization. They sum to 1 whenever at least one branch is fully open, and to less than 1 when all branches are only partly open; a single branch has :math:`w = g`, and tied branches with equal gates share equally.
+- Across any separation of :math:`\Delta p` or more in :math:`x`, nearer layers attenuate every farther layer by the exact front-to-back transmittance :math:`\prod_{x_j < x_i} (1 - g_j)`, regardless of how many branches sit behind or how they are clustered. Rearranging branches more than :math:`\Delta p` behind a branch does not perturb its weight; as a front gate closes, its share passes continuously to the branches behind it.
+- A branch with :math:`x_i - x_j \ge \Delta p` behind a fully open branch :math:`j` (:math:`g_j = 1`) has exact zero weight, and—because :math:`g_j` is flat at 1—neither the values nor the geometric derivatives of the remaining weights depend on it. The branch search therefore stops at the corresponding projection distance :math:`p_\mathrm{max}(p_j) = \bigl[(\sqrt{p_j^2 + \Delta p^2/4} + \Delta p)^2 - \Delta p^2/4\bigr]^{1/2}`.
+- A branch with a closed gate (:math:`g_j = 0`) takes no weight and leaves all other weights unchanged; because the gates are flat at 0, leaving it out is exact for both values and geometric derivatives.
 - The smoothing in :math:`x` removes the cusp of :math:`p` where an anchor crosses the surface (:math:`p = 0`). Because :math:`x_i - x_j < p_i - p_j` for all finite distances, the window in :math:`p` is wider than :math:`\Delta p`—up to :math:`\sqrt{2}\,\Delta p` at :math:`p_j = 0`, approaching :math:`\Delta p` for :math:`p_j \gg \Delta p`.
 
 The branch weight enters the switching factor of the point, :math:`f_i = f_\mathrm{anchor} w_i`, while its quadrature weight :math:`w_{\mathrm{leb},i}` stays geometric (keeping the Gaussian widths finite as a branch fades out).
@@ -410,10 +418,10 @@ A branch whose effective quadrature weight :math:`w_{\mathrm{leb},i} f_i` falls 
 Points closer than the branch-degeneracy separation (or resolution, see `Numerical Tolerance`_) are merged into one branch.
 Provided the projection level finds every branch carrying weight (in particular at levels 3 and 4; level 2 skips the search for fully open local points within 0.5 Bohr and uses approximate seed filters), branches appear and disappear continuously, so all cavity properties stay continuously differentiable when the number of branches changes.
 
-``branching.dpdist_max`` (real, default ``0.2``)
+``branching.dpdist_max`` (real, default ``0.35``)
    Distance window :math:`\Delta p` in Bohr (in the smoothed coordinate :math:`x`): a branch with :math:`x_i - x_j \ge \Delta p` behind a fully open branch has zero weight (corresponding to :math:`\sqrt{2}\,\Delta p` in :math:`p` at the surface and approaching :math:`\Delta p` at large :math:`p`).
    It also bounds the branch search behind a fully open point, so a wider window searches further and keeps more distant branches; note, however, that at ``projection.level = 2`` anchors with a fully open local point within 0.5 Bohr are not searched regardless of ``dpdist_max``, so widening the window affects those anchors only at level 3 or 4.
-   A zero window lets a closer branch attenuate every more distant one by its full gate :math:`g_j` (factor :math:`1 - g_j`); the weights are then a step in the distance and not differentiable.
+   A zero window reduces to exact front-to-back compositing with random-order sharing at exact ties; the weights are then a step in the distance and not differentiable.
 
 ``branching.reach_on`` and ``branching.reach_off`` (real, defaults ``3.78`` and ``5.67``)
    Projection distances in Bohr (about 2 and 3 Å) between which the reach gate closes.

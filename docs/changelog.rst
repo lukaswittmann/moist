@@ -17,7 +17,7 @@ Breaking changes
 
      - Reworked switching and branch weights:
 
-       - Branch weights are a pairwise partition of unity in the projection-distance differences instead of a softmax: a branch ``branching.dpdist_max`` (default ``0.2`` bohr) or more behind a fully open branch has zero weight. ``branching.softmax_scale`` and ``branching.weight_floor`` are replaced by ``branching.dpdist_max``, and ``branch_weight_s`` (C, Python) by ``branch_dpdist_max``.
+       - Branch weights follow front-to-back compositing of the branches under a bounded smearing of their projection distances instead of a softmax; they sum to :math:`1 - \prod_k (1 - g_k)` without normalization: a branch ``branching.dpdist_max`` (default ``0.35`` bohr) or more behind a fully open branch has zero weight. ``branching.softmax_scale`` and ``branching.weight_floor`` are replaced by ``branching.dpdist_max``, and ``branch_weight_s`` (C, Python) by ``branch_dpdist_max``.
        - Each branch carries a gate ``w_f0 = f_crit * f_foc * f_hor * f_reach`` that scales its own weight and the weight it inherits from more distant branches, so branches appear and disappear continuously.
        - Reach gate (``branching.reach_on`` / ``reach_off``, defaults ``3.78`` / ``5.67`` bohr) and horizon switch on the signed :math:`\mathbf{n}_\mathrm{surf}\cdot\mathbf{n}_\mathrm{sph}` (``switching.w_0hor_off`` / ``w_0hor_on``, defaults ``0`` / ``0.15``). This makes the projection semi-local.
        - The focal switch acts on the focal margin divided by ``objective.alpha``; its default edges change from ``0.1`` / ``0.3`` to ``0.2`` / ``0.6`` (unchanged results at the default ``alpha = 0.5``).

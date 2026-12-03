@@ -288,7 +288,7 @@ typedef struct {
     double branch_reach_on; /* Reach gate open up to this distance (bohr); default 3.78 */
     double branch_reach_off; /* Reach gate closed from this distance (bohr); default 5.67, bounds the search */
     double w_0hor_off; /* Horizon switch off-edge in n_surf . n_sph */
-    double w_0hor_on; /* Horizon switch on-edge; 0 switches the horizon factor off */
+    double w_0hor_on; /* Horizon switch on-edge in n_surf . n_sph */
     /* --- end of 1.0 layout --- */
 } moist_drop_options;
 

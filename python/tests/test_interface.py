@@ -330,6 +330,8 @@ def test_drop_constructor_controls_are_validated_natively(lsf) -> None:
 @pytest.mark.parametrize(("values", "message"), [
     ({"branch_reach_on": 2.0, "branch_reach_off": 2.0}, "Reach bounds"),
     ({"w_0hor_off": 0.2, "w_0hor_on": 0.1}, "Horizon switch bounds"),
+    ({"w_0hor_on": 0.0}, "Horizon switch bounds"),
+    ({"w_0hor_off": -0.1, "w_0hor_on": 0.15}, "Horizon switch bounds"),
 ])
 def test_drop_gate_bands_reach_the_native_validation(values, message) -> None:
     with raises(RuntimeError, match=message):

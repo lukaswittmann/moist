@@ -18,12 +18,13 @@ Each test fails without an active fill:
   until the surface reaches into the fill ball, where an active fill must
   refuse the build
 - at the default ``branch_dpdist_max`` the branch-search window stays near the
-  outer surface, the inner sheet being some 4 bohr from every anchor; widening
-  ``branch_dpdist_max`` at ``proj_level=3`` lets the coarse-mesh search reach
+  outer surface, the inner sheet being some 4 bohr from a neighbouring atom's
+  anchors; widening ``branch_dpdist_max`` at ``proj_level=3`` with a reach band
+  past the widened window (``INNER_GATE``) lets the coarse-mesh search reach
   the unfilled inner cavity
-- the sheet's normals point back at the nucleus, so the default horizon switch
-  closes it; the search runs with the horizon switch off and a reach band past
-  the widened window (``INNER_GATE``)
+- the inner sheet's normals point back at the ECP nucleus, so the ECP atom's
+  own anchors are closed by the horizon switch, while live anchors of a
+  neighbouring atom face the inner sheet forward (``n_surf . n_sph > 0``)
 """
 
 import os
@@ -47,17 +48,14 @@ CONTEXT = Context()
 #: Coarse-mesh projection level used to search for an unfilled inner sheet
 GLOBAL_SEARCH = 3
 #: Distance window (bohr) opening the level-3 search far enough to reach the nucleus
-INNER_BRANCH_DPDIST_MAX = 3.6
+INNER_BRANCH_DPDIST_MAX = 5.0
 #: Distance from an ECP nucleus, in bohr, inside which a surface point lies on the inner sheet
 INNER = 1.5
-#: Gate admitting the unfilled inner sheet, 3.4 to 4.0 bohr from its anchors:
+#: Gate admitting the unfilled inner sheet, 3.8 to 4.9 bohr from neighbouring anchors:
 #:
-#: - horizon switch off: it closes every point whose normal points back into the
-#:   anchor's sphere, as on the inner sheet
-#: - reach open past the widened branch window (at most 5.5 bohr here), so the
-#:   reach gate is one on every point; the default band, 3.78 to 5.67 bohr,
-#:   would thin the pseudo-atom's sheet
-INNER_GATE = dict(w_0hor_on=0.0, branch_reach_on=6.0, branch_reach_off=7.0)
+#: - reach open past the widened branch window, so the reach gate is one on
+#:   every inner-sheet point; the default band, 3.78 to 5.67 bohr, would thin it
+INNER_GATE = dict(branch_reach_on=6.0, branch_reach_off=7.0)
 #: Default ``reach_on`` in bohr, from which the default reach gate falls
 DEFAULT_REACH_ON = 3.78
 #: Lebedev points per atom of the inner-sheet search
@@ -113,11 +111,11 @@ def _assert_inner_sheet_is_filled(source, structure, center, **drop):
 
 
 def _assert_shows_inner_sheet(cavity, center):
-    """The wide search shows the inner sheet of an unfilled density, whose points the default gate closes."""
+    """The wide search shows the inner sheet of an unfilled density."""
     inner = _inner_mask(cavity, center)
     n_inner = int(inner.sum())
     assert n_inner > 0, "the unfilled density shows no inner sheet: the wide search or its gate misses it"
-    # The sheet's normals point back at the nucleus: the default horizon switch closes all of them
+    # Inner-sheet normals point back at the ECP nucleus; neighbouring anchors see them forward
     inward = np.sum(cavity.normal0 * (cavity.xyz - center), axis=1) < 0.0
     n_inward = int(np.sum(inward & inner))
     assert n_inward == n_inner, "an inner-sheet normal points away from the nucleus"
@@ -156,6 +154,12 @@ def _pseudo_atom(charge):
     return answers, Structure([54], [[0.0, 0.0, 0.0]])
 
 
+def _pseudo_dimer(charge):
+    """Pseudo-Xe plus a neighbouring H whose anchors face the Xe inner sheet forward."""
+    answers = (_PSEUDO_BASIS, np.eye(_PSEUDO_BASIS.ncart), [charge, 1])
+    return answers, Structure([54, 1], [[0.0, 0.0, 0.0], [0.0, 0.0, 4.80]])
+
+
 def test_pseudo_atom_outer_surface_is_untouched():
     ecp, structure = _pseudo_atom(8)
     all_electron, _ = _pseudo_atom(54)
@@ -169,8 +173,8 @@ def test_pseudo_atom_outer_surface_is_untouched():
 
 def test_pseudo_atom_inner_sheet_is_filled():
     # The d-shell density vanishes at the nucleus, so the sheet exists without the fill
-    ecp, structure = _pseudo_atom(8)
-    all_electron, _ = _pseudo_atom(54)
+    ecp, structure = _pseudo_dimer(8)
+    all_electron, _ = _pseudo_dimer(54)
     unfilled = _assert_inner_sheet_is_filled(ecp, structure, 0.0, nleb=NLEB)
     # The d-shell sheet lies past the default reach_on, where the default band would thin it
     inner = _inner_mask(unfilled, 0.0)
@@ -244,8 +248,19 @@ def test_auh_core_fill_leaves_outer_surface_untouched(auh_ecp):
     _assert_fill_active(source, structure, 0.25)
 
 
-def test_auh_inner_sheet_is_filled(auh_ecp):
-    mol, host, structure = auh_ecp
+#: Stretched AuH geometry where H anchors sit outside Au's reference sphere and face Au's core forward
+AUH_STRETCHED = "Au 0 0 0; H 0 0 3.0"
+
+
+@pytest.fixture(scope="module")
+def auh_ecp_stretched():
+    mol = gto.M(atom=AUH_STRETCHED, basis="def2-svp", ecp="def2-svp", verbose=0)
+    assert mol.atom_nelec_core(0) == 60
+    return mol, _host(mol, scf.RHF(mol)), _structure(mol)
+
+
+def test_auh_inner_sheet_is_filled(auh_ecp_stretched):
+    mol, host, structure = auh_ecp_stretched
     gold = mol.atom_coord(0)
     # Without the fill the sheet exists: the ECP density dips below rho_iso at the nucleus
     assert host.density(gold, 1)[0] < IsodensityParameters().rho_iso
