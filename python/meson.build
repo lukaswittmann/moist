@@ -3,7 +3,7 @@
 project(
   'moist',
   'c',
-  version: '1.2.1a',
+  version: '2.0.0a',
   license: 'MPL-2.0',
   meson_version: '>=0.55',
   default_options: [

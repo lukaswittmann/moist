@@ -51,15 +51,14 @@ references:
     doi: 10.26434/chemrxiv.15003893/v2
     url: "https://chemrxiv.org/doi/abs/10.26434/chemrxiv.15003893/v2"
   - type: article
-    status: preprint
     authors:
       - family-names: Wittmann
         given-names: Lukas
     title: >-
       From Density to Boundary and Back: A Fully Differentiable, Self-Consistent
       Isodensity Cavity
-    journal: ChemRxiv
+    journal: Journal of Chemical Theory and Computation
     year: 2026
-    month: 8
-    doi: 10.26434/chemrxiv.15007095/v1
-    url: "https://chemrxiv.org/doi/abs/10.26434/chemrxiv.15007095/v1"
+    month: 11
+    doi: 10.1021/acs.jctc.6c01905
+    url: "https://doi.org/10.1021/acs.jctc.6c01905"
