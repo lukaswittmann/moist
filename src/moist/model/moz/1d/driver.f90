@@ -19,7 +19,7 @@ module moist_model_moz_1d_driver
    use moist_context, only: moist_context_type
    use mctc_io_convert, only: autokcal
    use moist_math_grid_radial_grid, only: moist_math_grid_radial_type
-   use moist_math_packed_sym, only: npair_from_ns
+   use moist_math_packed, only: npair_from_ns
    use moist_model_moz_closure, only: moist_model_moz_closure_type
    use moist_model_moz_closure_ramp, only: moist_model_moz_closure_ramp_type, new_closure_ramp
    use moist_model_moz_solver, only: moist_model_moz_solver_type, moist_model_moz_solver_evaluator_type, &

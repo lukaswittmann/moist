@@ -8,7 +8,7 @@
 module moist_model_moz_1d_preconditioner_kspace
    use mctc_env, only: wp, error_type, fatal_error
    use moist_context, only: resolve_num_threads
-   use moist_math_packed_sym, only: packed_index_lut
+   use moist_math_packed, only: packed_index_lut
    use moist_math_lapack, only: getrf, getrs
    use moist_model_moz_solver_core_preconditioner, only: moist_model_moz_solver_preconditioner_type
    use moist_model_moz_1d_preconditioner_spectral, only: moist_model_moz_1d_preconditioner_spectral_type

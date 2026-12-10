@@ -17,7 +17,7 @@ module moist_model_moz_1d_equation
    !$ use omp_lib, only: omp_get_thread_num
    use mctc_env, only: wp, error_type, fatal_error
    use moist_context, only: resolve_num_threads
-   use moist_math_packed_sym, only: packed_index_lut, npair_from_ns
+   use moist_math_packed, only: packed_index_lut, npair_from_ns
    use moist_math_grid_radial_grid, only: moist_math_grid_radial_type, transform_dst4
    use moist_math_grid_radial_trafo, only: moist_math_grid_radial_trafo_type, new_radial_trafo
    use moist_model_moz_1d_kernel, only: uv_kblock, uv_block_product, uv_block_product_transpose, &

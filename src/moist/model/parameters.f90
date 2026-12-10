@@ -27,8 +27,6 @@ module moist_model_parameters
       !> Temporary document, present only during a file or print operation
       !> Non-polymorphic: ifx miscompiles copies of objects with an unallocated polymorphic component
       type(toml_table), allocatable :: document
-      !> Registered leaf paths during an explicitly strict input operation
-      type(toml_table), allocatable :: known_fields
       !> Whether registered fields are being read from the document
       logical :: reading = .false.
       !> First field-conversion error during the current operation
@@ -137,26 +135,25 @@ contains
    subroutine clear_document(self)
       class(moist_model_parameters_type), intent(inout) :: self
       if (allocated(self%document)) deallocate(self%document)
-      if (allocated(self%known_fields)) deallocate(self%known_fields)
       if (allocated(self%failure)) deallocate(self%failure)
       self%reading = .false.
    end subroutine clear_document
 
    !> Read JSON or TOML, apply defaults for missing fields, then validate
    !>
+   !> - a key no registered field reads is an error, so a misspelt or
+   !>   renamed key cannot fall back to its default unnoticed
+   !>
    !> @param[inout] self Parameter values
    !> @param[in] filepath Input path ending in .json or .toml
-   !> @param[out] error File, conversion, or validation error
-   !> @param[in] strict Reject unregistered input keys; false when absent
-   subroutine read_file(self, filepath, error, strict)
+   !> @param[out] error File, conversion, unknown-key or validation error
+   subroutine read_file(self, filepath, error)
       !> Parameter values
       class(moist_model_parameters_type), intent(inout), target :: self
       !> Input path ending in .json or .toml
       character(len=*), intent(in) :: filepath
       !> File, conversion, or validation error
       type(error_type), allocatable, intent(out) :: error
-      !> Reject unregistered input keys; false when absent
-      logical, intent(in), optional :: strict
       type(toml_error), allocatable :: format_error
       type(toml_table), pointer :: root
       !> TOML parser result; moved into the shared document
@@ -192,14 +189,10 @@ contains
          else
             call self%init_defaults()
             self%reading = .true.
-            if (present(strict)) then
-               if (strict) allocate(self%known_fields)
-            end if
             call self%register_entries()
             call move_alloc(self%failure, error)
-            if (.not. allocated(error) .and. allocated(self%known_fields)) then
-               call check_known_fields(root, self%known_fields, "", error)
-            end if
+            ! Every read field left the document; what remains is unknown
+            if (.not. allocated(error)) call reject_unread(root, error)
          end if
       end if
       call self%clear_document()
@@ -207,53 +200,59 @@ contains
       if (.not. allocated(error)) call self%validate(error)
    end subroutine read_file
 
-   !> Reject unknown leaves and empty unknown groups in a strict input document
+   !> Refuse a document with entries no registered field consumed
    !>
-   !> @param[inout] table Input table
-   !> @param[inout] known Registered fully qualified leaf paths
-   !> @param[in] prefix Path of this table, ending in a dot or empty
-   !> @param[out] error First unknown key or group
-   recursive subroutine check_known_fields(table, known, prefix, error)
-      !> Input table; table of registered leaf paths
-      type(toml_table), intent(inout) :: table, known
-      !> Path of this table, ending in a dot or empty
-      character(len=*), intent(in) :: prefix
-      !> First unknown key or group
+   !> @param[inout] root Document after reading
+   !> @param[out] error Unknown keys, all named
+   subroutine reject_unread(root, error)
+      type(toml_table), intent(inout) :: root
       type(error_type), allocatable, intent(out) :: error
-      type(toml_key), allocatable :: keys(:), registered(:)
-      class(toml_value), pointer :: value, field
-      character(len=:), allocatable :: path
-      integer :: i, j
-      logical :: found
+      !> Comma-separated dotted names
+      character(len=:), allocatable :: names
+      !> Number of unknown keys
+      integer :: nnames
+
+      names = ""
+      nnames = 0
+      call collect_unread(root, "", names, nnames)
+      if (nnames == 1) then
+         call fatal_error(error, "Unknown parameter: "//names)
+      else if (nnames > 1) then
+         call fatal_error(error, "Unknown parameters: "//names)
+      end if
+   end subroutine reject_unread
+
+   !> Name the entries left in a document table, descending into subtables
+   !>
+   !> - an emptied subtable is a group whose fields were all read
+   !>
+   !> @param[inout] table Document table
+   !> @param[in] prefix Dotted path of the table, empty or ending in a dot
+   !> @param[inout] names Comma-separated dotted names found so far
+   !> @param[inout] nnames Number of names found so far
+   recursive subroutine collect_unread(table, prefix, names, nnames)
+      type(toml_table), intent(inout) :: table
+      character(len=*), intent(in) :: prefix
+      character(len=:), allocatable, intent(inout) :: names
+      integer, intent(inout) :: nnames
+      type(toml_key), allocatable :: keys(:)
+      class(toml_value), pointer :: entry
+      integer :: i
 
       call table%get_keys(keys)
-      call known%get_keys(registered)
       do i = 1, size(keys)
-         path = prefix//keys(i)%key
-         if (index(keys(i)%key, ".") > 0) then
-            call fatal_error(error, "Literal dots in parameter keys are unsupported: "//path)
-            return
-         end if
-         call table%get(keys(i)%key, value)
-         if (.not. associated(value)) cycle
-         select type (value)
+         call table%get(keys(i)%key, entry)
+         if (.not. associated(entry)) cycle
+         select type (entry)
          type is (toml_table)
-            found = .false.
-            do j = 1, size(registered)
-               if (index(registered(j)%key, path//".") == 1) found = .true.
-            end do
-            if (.not. found) then
-               call fatal_error(error, "Unknown parameter group: "//path)
-               return
-            end if
-            call check_known_fields(value, known, path//".", error)
+            call collect_unread(entry, prefix//keys(i)%key//".", names, nnames)
          class default
-            call known%get(path, field)
-            if (.not. associated(field)) call fatal_error(error, "Unknown parameter: "//path)
+            if (nnames > 0) names = names//", "
+            names = names//prefix//keys(i)%key
+            nnames = nnames + 1
          end select
-         if (allocated(error)) return
       end do
-   end subroutine check_known_fields
+   end subroutine collect_unread
 
    !> Collect parameter values into a temporary document
    !>
@@ -494,13 +493,6 @@ contains
       path = self%qualified(key)
       leaf = path
       if (allocated(self%failure) .or. .not. allocated(self%document)) return
-      if (self%reading .and. allocated(self%known_fields)) then
-         call set_value(self%known_fields, path, .true., stat=stat)
-         if (stat /= 0) then
-            call fatal_error(self%failure, "Cannot register parameter: "//path)
-            return
-         end if
-      end if
       ! A table collected for a lower verbosity skips detailed fields
       if (.not. self%reading) then
          field_level = 3
@@ -557,7 +549,10 @@ contains
       if (.not. associated(parent)) return
       if (self%reading) then
          call get_value(parent, leaf, parsed, stat=stat)
-         if (stat == 0) value = parsed
+         if (stat == 0) then
+            value = parsed
+            call parent%delete(leaf)
+         end if
       else
          call set_value(parent, leaf, value, stat=stat)
       end if
@@ -589,7 +584,10 @@ contains
       if (.not. associated(parent)) return
       if (self%reading) then
          call get_value(parent, leaf, parsed, stat=stat)
-         if (stat == 0) value = parsed
+         if (stat == 0) then
+            value = parsed
+            call parent%delete(leaf)
+         end if
       else
          call set_value(parent, leaf, value, stat=stat)
       end if
@@ -617,7 +615,10 @@ contains
       if (.not. associated(parent)) return
       if (self%reading) then
          call get_value(parent, leaf, parsed, stat=stat)
-         if (stat == 0) value = parsed
+         if (stat == 0) then
+            value = parsed
+            call parent%delete(leaf)
+         end if
       else
          call set_value(parent, leaf, value, stat=stat)
       end if
@@ -645,7 +646,10 @@ contains
       if (.not. associated(parent)) return
       if (self%reading) then
          call get_value(parent, leaf, parsed, stat=stat)
-         if (stat == 0) value = parsed
+         if (stat == 0) then
+            value = parsed
+            call parent%delete(leaf)
+         end if
       else
          call set_value(parent, leaf, value, stat=stat)
       end if
@@ -688,6 +692,7 @@ contains
                if (stat /= 0) exit
             end do
          end if
+         if (stat == 0 .and. self%reading) call parent%delete(leaf)
       else
          stat = 1
       end if
@@ -738,6 +743,7 @@ contains
          return
       end if
       call move_alloc(parsed, values)
+      call parent%delete(leaf)
    end subroutine register_alloc_real_vector
 
    !> Read or write an allocatable string; absent values remain unallocated
@@ -761,7 +767,10 @@ contains
       if (.not. associated(parent)) return
       if (self%reading) then
          call get_value(parent, leaf, parsed, stat=stat)
-         if (stat == 0) call move_alloc(parsed, value)
+         if (stat == 0) then
+            call move_alloc(parsed, value)
+            call parent%delete(leaf)
+         end if
       else
          call set_value(parent, leaf, value, stat=stat)
       end if
@@ -839,6 +848,7 @@ contains
       else
          ! Typed allocation and assignment: a len(values) declaration and move_alloc corrupted the heap (gfortran 14.3)
          values = parsed
+         call parent%delete(leaf)
       end if
    end subroutine register_alloc_string_vector
 
@@ -895,7 +905,6 @@ contains
       previous_level = child%print_level
       child%print_level = self%print_level
       call move_alloc(self%document, child%document)
-      call move_alloc(self%known_fields, child%known_fields)
       child%reading = self%reading
       if (len(key) > 0) then
          child%prefix = self%qualified(key)//"."
@@ -904,7 +913,6 @@ contains
       end if
       call child%register_entries()
       call move_alloc(child%document, self%document)
-      call move_alloc(child%known_fields, self%known_fields)
       if (allocated(child%failure)) call move_alloc(child%failure, self%failure)
       call child%clear_document()
       child%print_level = previous_level

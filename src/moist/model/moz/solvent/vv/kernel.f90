@@ -7,7 +7,7 @@
 module moist_model_moz_solvent_vv_kernel
    use mctc_env, only: wp
    use moist_context, only: resolve_num_threads
-   use moist_math_packed_sym, only: packed_index_lut
+   use moist_math_packed, only: packed_index_lut
    use moist_math_lapack, only: getrf, getrs
    implicit none(type, external)
    private

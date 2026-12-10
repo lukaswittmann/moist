@@ -12,7 +12,7 @@ module test_moz_1d_uv
    use moist_math_grid_radial_grid, only: moist_math_grid_radial_type, new_uniform_radial_pair, &
       & transform_quadrature
    use moist_math_grid_radial_trafo, only: moist_math_grid_radial_trafo_type, new_radial_trafo
-   use moist_math_packed_sym, only: packed_index_lut, npair_from_ns
+   use moist_math_packed, only: packed_index_lut, npair_from_ns
    use moist_model_moz_1d_kernel, only: uv_kblock, uv_block_product, uv_block_product_transpose, &
       & uv_charge_moment_correction
    use moist_model_moz_1d_equation, only: uv_equation_type

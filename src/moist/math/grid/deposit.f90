@@ -86,7 +86,7 @@ contains
       integer, intent(in) :: nthreads
       real(wp) :: lo(3), hi(3), u(3), f(3), fw
       integer :: base(3), cell(3, 0:1), i, k, dx, dy, dz, ncell, nkept, a, e
-      integer, allocatable :: key(:), entry(:), perm(:), ncount(:)
+      integer, allocatable :: key(:), entry(:), perm(:), ncount(:), bucket(:)
       character(len=32) :: buf
 
       self%n = 0
@@ -169,7 +169,8 @@ contains
             end if
          end do
       end do
-      call counting_argsort(key, ncell - 1, perm)
+      allocate (bucket(0:ncell - 1))
+      call counting_argsort(key, perm, bucket)
       allocate (ncount(ncell), source=0)
       do e = 1, nkept
          ncount(key(e) + 1) = ncount(key(e) + 1) + 1

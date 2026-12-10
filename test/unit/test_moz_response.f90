@@ -8,7 +8,7 @@ module test_moz_response
    use moist_math_grid_radial_grid, only: moist_math_grid_radial_type, new_uniform_radial_pair
    use moist_math_grid_radial_trafo, only: moist_math_grid_radial_trafo_type, new_radial_trafo
    use moist_math_grid_3d_cartesian, only: moist_math_grid_3d_cartesian_type, new_cartesian_point_grid
-   use moist_math_packed_sym, only: packed_index_lut, npair_from_ns
+   use moist_math_packed, only: packed_index_lut, npair_from_ns
    use moist_data_solvents, only: get_solvent_id, get_solvent_charges
    use moist_solvent_system, only: solvent_system_type, new_solvent_system
    use moist_model_moz_solvent_vv, only: solvent_vv_type, solvent_vv_parameters_type

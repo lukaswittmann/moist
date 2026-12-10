@@ -15,7 +15,7 @@
 module moist_model_moz_solvent_vv_thermodynamics
    use mctc_env, only: wp, error_type, fatal_error
    use moist_math_grid_radial_grid, only: moist_math_grid_radial_type
-   use moist_math_packed_sym, only: packed_index_lut
+   use moist_math_packed, only: packed_index_lut
    use moist_model_moz_closure, only: moist_model_moz_closure_type
    use moist_model_moz_thermodynamics_list, only: thermo_list_type
    use moist_model_moz_thermodynamics_quantities, only: new_bulk_thermo_list

@@ -18,8 +18,8 @@ module moist_model_moz_3d_susceptibility
    use, intrinsic :: iso_fortran_env, only: int64
    use mctc_env, only: wp, error_type, fatal_error
    use mctc_io_utils, only: to_lower
-   use moist_math_packed_sym, only: packed_index_lut
-   use moist_math_sorter, only: qsort
+   use moist_math_packed, only: packed_index_lut
+   use moist_math_sorter, only: sort_index
    use moist_math_grid_3d_base, only: moist_math_grid_3d_type
    use moist_math_grid_radial_grid, only: moist_math_grid_radial_type
    use moist_model_moz_solvent_vv, only: solvent_vv_type
@@ -90,8 +90,7 @@ contains
          call fatal_error(error, "3D UV susceptibility wave numbers must be finite")
          return
       end if
-      call qsort(radii, order, error)
-      if (allocated(error)) return
+      call sort_index(radii, order)
       nshell = 0
       do j = 1, nk
          if (j == 1) then

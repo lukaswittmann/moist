@@ -5,6 +5,7 @@ module test_utils_context
    use testdrive, only: new_unittest, unittest_type, error_type, check
 !$ use omp_lib, only: omp_get_max_threads, omp_set_num_threads
    use moist_context, only: moist_context_type, new_context
+   use moist_utils_prettyprint, only: prettyprinter
    implicit none(type, external)
    private
 
@@ -38,6 +39,7 @@ contains
                   new_unittest("warning_in_output", test_warning_in_output), &
                   new_unittest("delete_is_safe", test_delete_is_safe), &
                   new_unittest("output_contracts", test_output_contracts), &
+                  new_unittest("printer_gated", test_printer_gated), &
                   new_unittest("failed_files", test_failed_files) &
                   ]
 
@@ -486,10 +488,14 @@ contains
       character(*), parameter :: path = "test_context_print_settings.tmp"
       integer :: iu, stat, log_stat
       character(256) :: line
-      logical :: main_empty
+      logical :: saw_verbosity, saw_threads, saw_log, main_empty, saw_debug, saw_profile, saw_time
       integer :: override
+      character(16) :: expected_threads
+      character(:), allocatable :: start_time
 
       call new_context(ctx, nthreads=0, verbosity=2, logfile=path)
+      write (expected_threads, "(i0)") ctx%get_num_threads()
+      start_time = ctx%start_time
       open (newunit=override, status="scratch", action="readwrite", iostat=stat)
       if (stat == 0) call ctx%print_settings(unit=override)
       call ctx%delete()
@@ -498,7 +504,6 @@ contains
          call remove_file(path)
          return
       end if
-      close (override)
 
       ! All output went to the override, so the owned log file stays empty
       main_empty = .false.
@@ -509,9 +514,44 @@ contains
          close (iu, status="delete")
       end if
 
+      saw_verbosity = .false.
+      saw_threads = .false.
+      saw_log = .false.
+      saw_debug = .false.
+      saw_profile = .false.
+      saw_time = .false.
+      rewind (override, iostat=stat)
+      do while (stat == 0)
+         read (override, "(a)", iostat=stat) line
+         if (stat /= 0) exit
+         if (index(line, "Verbosity") > 0) saw_verbosity = index(line, "2") > 0
+         if (index(line, "OMP threads") > 0) then
+            saw_threads = line(scan(trim(line), " ", back=.true.) + 1:len_trim(line)) == trim(expected_threads)
+         end if
+         if (index(line, "Log file") > 0) saw_log = index(line, path) > 0
+         if (index(line, "Debug ") > 0 .and. index(line, "Debug file") == 0) then
+            saw_debug = line(len_trim(line) - 1:len_trim(line)) == "no"
+         end if
+         if (index(line, "Detailed profiling") > 0) saw_profile = line(len_trim(line) - 1:len_trim(line)) == "no"
+         if (index(line, "Start time") > 0) saw_time = index(line, start_time) > 0
+      end do
+      close (override)
+
       call check(error, log_stat == 0, "settings file exists")
       if (allocated(error)) return
       call check(error, main_empty, "unit override leaves the owned log file empty")
+      if (allocated(error)) return
+      call check(error, saw_verbosity, "settings render the verbosity")
+      if (allocated(error)) return
+      call check(error, saw_threads, "settings render the thread count")
+      if (allocated(error)) return
+      call check(error, saw_log, "settings render the owned log path")
+      if (allocated(error)) return
+      call check(error, saw_debug, "settings render the debug flag")
+      if (allocated(error)) return
+      call check(error, saw_profile, "settings render the profiling flag")
+      if (allocated(error)) return
+      call check(error, saw_time, "settings render the start time")
    end subroutine test_print_settings_runs
 
    !> debug_message is silent unless debug is enabled
@@ -733,6 +773,47 @@ contains
       if (allocated(error)) return
       call check(error, debug_only, "debug file receives only the debug message")
    end subroutine test_output_contracts
+
+   !> printer(level) routes to ctx%unit and silences output below the requested level
+   subroutine test_printer_gated(error)
+      !> Test failure
+      type(error_type), allocatable, intent(out) :: error
+      type(moist_context_type) :: ctx
+      type(prettyprinter) :: pp_low, pp_high
+      integer :: iu, stat
+      character(128) :: line1, line2
+
+      open (newunit=iu, status="scratch", action="readwrite", iostat=stat)
+      call check(error, stat == 0, "scratch unit opens")
+      if (allocated(error)) return
+
+      call new_context(ctx, nthreads=0, verbosity=2, unit=iu)
+      pp_high = ctx%printer(level=4)
+      call pp_high%push("Suppressed:")
+      call pp_high%step("Hidden step", 1.25_wp)
+      call pp_high%pop()
+
+      pp_low = ctx%printer()
+      call pp_low%push("Visible:")
+      call pp_low%step("Shown step", 0.5_wp)
+      call pp_low%pop()
+      call ctx%delete()
+
+      rewind (iu)
+      read (iu, "(a)", iostat=stat) line1
+      call check(error, stat == 0 .and. trim(line1) == "Visible:", "enabled printer writes section header")
+      if (.not. allocated(error)) then
+         read (iu, "(a)", iostat=stat) line2
+         call check(error, stat == 0 .and. index(line2, "Shown step") > 0, "enabled printer writes step line")
+      end if
+      if (.not. allocated(error)) then
+         read (iu, "(a)", iostat=stat) line2
+         call check(error, is_iostat_end(stat), "suppressed printer writes no lines")
+      end if
+      close (iu)
+      if (allocated(error)) return
+      call check(error, .not. pp_high%active .and. pp_low%active, "active flags match verbosity threshold")
+   end subroutine test_printer_gated
 
    !> Failed owned-file opens retain a usable borrowed stream and expose status
    subroutine test_failed_files(error)

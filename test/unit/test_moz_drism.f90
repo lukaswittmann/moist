@@ -5,7 +5,7 @@ module test_moz_drism
    use mctc_io, only: structure_type
    use testdrive, only: unittest_type, new_unittest, error_type, check
    use moist_context, only: moist_context_type, new_context
-   use moist_math_packed_sym, only: packed_index_lut
+   use moist_math_packed, only: packed_index_lut
    use moist_math_grid_radial_grid, only: moist_math_grid_radial_type, new_uniform_radial_pair
    use moist_math_grid_radial_trafo, only: moist_math_grid_radial_trafo_type, new_radial_trafo
    use moist_math_grid_3d_cartesian, only: moist_math_grid_3d_cartesian_type, new_cartesian_point_grid
@@ -68,7 +68,7 @@ contains
       params%theory = "DRISM"
       params%drism_smear = 0.75_wp
       call params%write_file(path, err)
-      if (.not. allocated(err)) call copy%read_file(path, err, strict=.true.)
+      if (.not. allocated(err)) call copy%read_file(path, err)
       open(newunit=unit, file=path, status="old", iostat=stat)
       if (stat == 0) close(unit, status="delete")
       call check_moist_error(error, err)

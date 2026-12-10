@@ -132,7 +132,7 @@ module moist_utils_timer
       !> Accumulated wall time in clock ticks
       integer(int64), private, allocatable :: t_acc(:)
       !> Last closed interval in clock ticks, 0 if never stopped
-      integer(int64), private, allocatable :: t_last(:)
+      integer(int64), private, allocatable :: t_node_last(:)
       !> Start tick while running
       integer(int64), private, allocatable :: t0(:)
       !> Whether the node is currently open
@@ -151,6 +151,10 @@ module moist_utils_timer
       integer(int64), private :: t_root0 = 0
       !> Clock ticks per second
       integer(int64), private :: rate = 1
+      !> Elapsed ticks of the most recently stopped timer
+      integer(int64), private :: t_last = 0
+      !> Whether the most recently stopped timer was poisoned
+      logical, private :: last_poisoned = .false.
       !> CPU time at root start
       real(wp), private :: cpu_root0 = 0.0_wp
 
@@ -173,6 +177,11 @@ module moist_utils_timer
       procedure, private :: get_total
       procedure, private :: get_name
       generic :: get => get_total, get_name
+      procedure, private :: last_elapsed
+      procedure, private :: last_node
+      !> Wall time in seconds of the most recently stopped timer, `last()`,
+      !> or of the last closed interval of one node, `last(id)`
+      generic :: last => last_elapsed, last_node
       procedure :: write => write_report
       !> Write the simple wall-time report (seconds per step, depth <= 2)
       procedure :: write_simple => write_simple_report
@@ -187,7 +196,6 @@ module moist_utils_timer
       procedure :: node_name
       procedure :: node_depth
       procedure :: node_time
-      procedure :: last
       !> Currently-open node (top of the nesting stack), 0 if none
       !>
       !> - lets a handle-based hot loop attach its fine timers under whatever
@@ -234,7 +242,7 @@ contains
       allocate (self%category(self%cap), source=cat_none)
       allocate (self%ncalls(self%cap), source=0)
       allocate (self%t_acc(self%cap), source=0_int64)
-      allocate (self%t_last(self%cap), source=0_int64)
+      allocate (self%t_node_last(self%cap), source=0_int64)
       allocate (self%t0(self%cap), source=0_int64)
       allocate (self%running(self%cap), source=.false.)
       allocate (self%poisoned(self%cap), source=.false.)
@@ -243,6 +251,8 @@ contains
 
       self%n = 0
       self%sp = 0
+      self%t_last = 0_int64
+      self%last_poisoned = .false.
       self%active = .true.
 
       call system_clock(self%t_root0, self%rate)
@@ -260,6 +270,8 @@ contains
       self%n = 0
       self%cap = 0
       self%sp = 0
+      self%t_last = 0_int64
+      self%last_poisoned = .false.
       self%active = .false.
       self%verbose = .false.
       self%unit = output_unit
@@ -270,7 +282,7 @@ contains
       if (allocated(self%category)) deallocate (self%category)
       if (allocated(self%ncalls)) deallocate (self%ncalls)
       if (allocated(self%t_acc)) deallocate (self%t_acc)
-      if (allocated(self%t_last)) deallocate (self%t_last)
+      if (allocated(self%t_node_last)) deallocate (self%t_node_last)
       if (allocated(self%t0)) deallocate (self%t0)
       if (allocated(self%running)) deallocate (self%running)
       if (allocated(self%poisoned)) deallocate (self%poisoned)
@@ -294,13 +306,15 @@ contains
 
       if (self%n > 0) then
          self%t_acc(1:self%n) = 0_int64
-         self%t_last(1:self%n) = 0_int64
+         self%t_node_last(1:self%n) = 0_int64
          self%t0(1:self%n) = 0_int64
          self%ncalls(1:self%n) = 0
          self%running(1:self%n) = .false.
          self%poisoned(1:self%n) = .false.
       end if
       self%sp = 0
+      self%t_last = 0_int64
+      self%last_poisoned = .false.
 
       call system_clock(self%t_root0)
       call cpu_time(self%cpu_root0)
@@ -416,7 +430,7 @@ contains
          self%category(id) = cat_none
       end if
       self%t_acc(id) = 0_int64
-      self%t_last(id) = 0_int64
+      self%t_node_last(id) = 0_int64
       self%t0(id) = 0_int64
       self%running(id) = .false.
       self%poisoned(id) = .false.
@@ -562,17 +576,22 @@ contains
       !> Node handle
       integer, intent(in) :: id
 
-      integer(int64) :: c
+      integer(int64) :: c, dt
 
       if (.not. self%active .or. id < 1 .or. id > self%n) return
 
       call system_clock(c)
       if (self%running(id)) then
-         self%t_last(id) = c - self%t0(id)
-         self%t_acc(id) = self%t_acc(id) + self%t_last(id)
+         dt = c - self%t0(id)
+         self%t_acc(id) = self%t_acc(id) + dt
+         self%t_node_last(id) = dt
+         self%t_last = dt
+         self%last_poisoned = self%poisoned(id)
          self%running(id) = .false.
       else
          self%poisoned(id) = .true.
+         self%t_last = 0_int64
+         self%last_poisoned = .true.
       end if
 
    end subroutine stop_id
@@ -625,6 +644,30 @@ contains
       end if
 
    end function get_name
+
+   !> Wall time of the most recently stopped timer in seconds
+   !>
+   !> - single span of the last `stop`, not the cumulative node total
+   !> - 0 before any stop, after `reset`, or when inactive; NaN if that stop was poisoned
+   !>
+   !> @param[in] self  Timer instance
+   pure function last_elapsed(self) result(sec)
+      !> Timer instance
+      class(timer_type), intent(in) :: self
+      !> Elapsed seconds
+      real(wp) :: sec
+
+      if (.not. self%active) then
+         sec = 0.0_wp
+      else if (self%last_poisoned) then
+         sec = ieee_value(1.0_wp, ieee_quiet_nan)
+      else if (self%rate > 0_int64) then
+         sec = real(self%t_last, wp)/real(self%rate, wp)
+      else
+         sec = 0.0_wp
+      end if
+
+   end function last_elapsed
 
    !> Number of registered timer nodes
    !>
@@ -712,15 +755,27 @@ contains
       !> Node index
       integer, intent(in) :: id
       !> Node name
-      character(len=:), allocatable :: name
+      character(len=node_name_len(self, id)) :: name
 
-      if (id < 1 .or. id > self%n) then
-         name = ""
-      else
-         name = trim(self%names(id))
-      end if
+      if (len(name) > 0) name = self%names(id)
 
    end function node_name
+
+   !> Trimmed length of a node name, zero for an id out of range
+   !>
+   !> @param[in] self  Timer instance
+   !> @param[in] id    Node index
+   pure function node_name_len(self, id) result(n)
+      !> Timer instance
+      class(timer_type), intent(in) :: self
+      !> Node index
+      integer, intent(in) :: id
+      !> Number of characters
+      integer :: n
+
+      n = 0
+      if (id >= 1 .and. id <= self%n) n = len_trim(self%names(id))
+   end function node_name_len
 
    !> Nesting depth of a node (0 = top level), from its parent chain
    !>
@@ -772,7 +827,7 @@ contains
    !> @param[in] self  Timer instance
    !> @param[in] id    Node index (1..num_nodes)
    !> @return    Seconds
-   pure function last(self, id) result(sec)
+   pure function last_node(self, id) result(sec)
       !> Timer instance
       class(timer_type), intent(in) :: self
       !> Node index
@@ -783,10 +838,10 @@ contains
       if (id < 1 .or. id > self%n) then
          sec = 0.0_wp
       else
-         sec = real(self%t_last(id), wp)/real(self%rate, wp)
+         sec = real(self%t_node_last(id), wp)/real(self%rate, wp)
       end if
 
-   end function last
+   end function last_node
 
    !> Write a single named timer line to `iunit`
    !>
@@ -1486,8 +1541,8 @@ contains
       call move_alloc(lbuf, self%t_acc)
 
       allocate (lbuf(newcap), source=0_int64)
-      lbuf(1:m) = self%t_last(1:m)
-      call move_alloc(lbuf, self%t_last)
+      lbuf(1:m) = self%t_node_last(1:m)
+      call move_alloc(lbuf, self%t_node_last)
 
       allocate (lbuf(newcap), source=0_int64)
       lbuf(1:m) = self%t0(1:m)
@@ -1561,16 +1616,9 @@ contains
       !> Target width
       integer, intent(in) :: w
       !> Padded result
-      character(len=:), allocatable :: padded
+      character(len=len(s) + max(0, w - disp_len(s))) :: padded
 
-      integer :: dl
-
-      dl = disp_len(s)
-      if (dl < w) then
-         padded = s//repeat(" ", w - dl)
-      else
-         padded = s
-      end if
+      padded = s
 
    end function pad_disp
 
@@ -1578,7 +1626,7 @@ contains
    !> @return  Banner line
    pure function banner_line() result(s)
       !> Banner line
-      character(len=:), allocatable :: s
+      character(len=tbl_w) :: s
 
       character(len=*), parameter :: title = " MOIST Timings "
       integer :: left
@@ -1591,14 +1639,16 @@ contains
    !> The column-header row ("section  time [s]  %tot  calls"), aligned to the same
    !> fixed columns the data rows use
    !> @return  Header line
-   function header_line() result(s)
+   pure function header_line() result(s)
+      !> First column title
+      character(len=*), parameter :: section = "section"
       !> Header line
-      character(len=:), allocatable :: s
+      character(len=max(sect_w, len(section)) + 32) :: s
 
       character(len=32) :: tail
 
       write (tail, "(a13,a9,a10)") "time [s]", "%tot", "calls"
-      s = pad_disp("section", sect_w)//tail
+      s = pad_disp(section, sect_w)//tail
 
    end function header_line
 

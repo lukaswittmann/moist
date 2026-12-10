@@ -9,7 +9,7 @@ module moist_model_moz_solvent_vv_response
    use mctc_env, only: wp, error_type, fatal_error
    use moist_math_grid_radial_grid, only: moist_math_grid_radial_type
    use moist_math_grid_radial_trafo, only: moist_math_grid_radial_trafo_type, new_radial_trafo
-   use moist_math_packed_sym, only: packed_index_lut, npair_from_ns
+   use moist_math_packed, only: packed_index_lut, npair_from_ns
    use moist_math_lapack, only: getrf, getrs
    use moist_model_moz_solvent_vv_kernel, only: vv_transform_at
    use moist_model_moz_solvent_theory, only: bulk_theory_type, rism_theory_type

@@ -11,7 +11,7 @@
 module moist_model_moz_1d_kernel
    use mctc_env, only: wp
    use moist_model_moz_response_kernel, only: uv_response_rhs, uv_response_sr, uv_response_lr
-   use moist_math_packed_sym, only: packed_index_lut
+   use moist_math_packed, only: packed_index_lut
    use moist_math_lapack, only: getrf, getrs
    implicit none(type, external)
    private

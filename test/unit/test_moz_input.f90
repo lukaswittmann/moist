@@ -65,7 +65,7 @@ contains
             & "[solvent.drism]", "smear = 0.71", &
             & "[solvent.convergence]", "tolerance = 3e-11"
          close (unit)
-         call input%read_file(path, err, strict=.true.)
+         call input%read_file(path, err)
          call remove_input(path)
          call check_moist_error(error, err)
          if (allocated(error)) return
@@ -92,7 +92,7 @@ contains
          if (allocated(error)) return
          deallocate (copy)
          call input%write_file(path, err)
-         if (.not. allocated(err)) call input%read_file(path, err, strict=.true.)
+         if (.not. allocated(err)) call input%read_file(path, err)
          call remove_input(path)
          call check_moist_error(error, err)
          if (allocated(error)) return
@@ -104,7 +104,7 @@ contains
       end do
    end subroutine check_native_schemas
 
-   !> Reject unknown keys, removed keys, empty groups, quoted dotted keys and 3D-only input in 1D
+   !> Reject unknown keys, removed keys, quoted dotted keys and 3D-only input in 1D
    !>
    !> - Removed: the `[system]` table, the charge `environment` and `lj_fallback`
    !> - EC fit settings only with `charges = "ec"`
@@ -114,12 +114,12 @@ contains
       type(model_moz_1d_input_type) :: input
       integer :: unit, stat, i
       character(len=*), parameter :: path = "moist-test-moz-input-strict.toml"
-      character(len=40), parameter :: bad(10) = [character(len=40) :: &
+      character(len=40), parameter :: bad(9) = [character(len=40) :: &
          & 'correction = "PC+"', 'finite_size = "huenenberger"', "unknown = 2", &
-         & "[convergence_typo]", '"convergence.tolerance" = 1e-8', "[grid]", "[system]", "[potential]", &
+         & '"convergence.tolerance" = 1e-8', "[grid]", "[system]", "[potential]", &
          & "[potential.ec]", "[potential]"]
-      character(len=40), parameter :: second(10) = [character(len=40) :: &
-         & "", "", "", "", "", "nx = 16", 'solvent = "water"', 'environment = "gas"', "outer_distance = 2.0", &
+      character(len=40), parameter :: second(9) = [character(len=40) :: &
+         & "", "", "", "", "nx = 16", 'solvent = "water"', 'environment = "gas"', "outer_distance = 2.0", &
          & 'lj_fallback = "uff"']
 
       do i = 1, size(bad)
@@ -130,12 +130,11 @@ contains
          write (unit, "(a)") trim(bad(i))
          if (len_trim(second(i)) > 0) write (unit, "(a)") trim(second(i))
          close (unit)
-         call input%read_file(path, err, strict=.true.)
+         call input%read_file(path, err)
          call remove_input(path)
          call check(error, allocated(err), more="accepted: "//trim(bad(i))//" "//trim(second(i)))
          if (allocated(error)) return
-         call check(error, index(err%message, "Unknown") > 0 .or. index(err%message, "Literal dots") > 0, &
-            & more=err%message)
+         call check(error, index(err%message, "Unknown parameter") > 0, more=err%message)
          if (allocated(error)) return
       end do
    end subroutine check_strict_keys
@@ -170,10 +169,10 @@ contains
          close (unit, iostat=stat)
          call check(error, stat, 0)
          if (allocated(error)) return
-         call input%read_file(path, err, strict=.true.)
+         call input%read_file(path, err)
          call remove_input(path)
          if (.not. allocated(err)) call input%write_file(json_path, err)
-         if (.not. allocated(err)) call input%read_file(json_path, err, strict=.true.)
+         if (.not. allocated(err)) call input%read_file(json_path, err)
          call remove_input(json_path)
          call check_moist_error(error, err)
          if (allocated(error)) return
@@ -237,9 +236,9 @@ contains
          close (unit, iostat=stat)
          call check(error, stat, 0)
          if (allocated(error)) return
-         call input%read_file(path, err, strict=.true.)
+         call input%read_file(path, err)
          if (.not. allocated(err)) call input%write_file(path, err)
-         if (.not. allocated(err)) call input%read_file(path, err, strict=.true.)
+         if (.not. allocated(err)) call input%read_file(path, err)
          call remove_input(path)
          if (.not. allocated(err)) call new_spatial_grid(input%grid, grid, err)
          if (.not. allocated(err)) call grid%update(mol, err)
@@ -314,7 +313,7 @@ contains
          close (unit, iostat=stat)
          call check(error, stat, 0)
          if (allocated(error)) return
-         call input%read_file(path, err, strict=.true.)
+         call input%read_file(path, err)
          call remove_input(path)
          if (.not. allocated(err)) call new_spatial_grid(input%grid, grid, err)
          if (.not. allocated(err)) call grid%update(mol, err)
@@ -392,7 +391,7 @@ contains
          close (unit, iostat=stat)
          call check(error, stat, 0)
          if (allocated(error)) return
-         call input%read_file(path, err, strict=.true.)
+         call input%read_file(path, err)
          call remove_input(path)
          call check(error, allocated(err), more="accepted invalid grid setting: "//trim(bad(i)))
          if (allocated(error)) return
@@ -434,9 +433,9 @@ contains
                & 'lj = "'//trim(presets(variant))//'"', 'charges = "spce"', &
                & "[solvent.potential]", 'lj = "'//trim(presets(variant))//'"', 'charges = "spce"'
             close (unit)
-            call input%read_file(path, err, strict=.true.)
+            call input%read_file(path, err)
             if (.not. allocated(err)) call input%write_file(path, err)
-            if (.not. allocated(err)) call input%read_file(path, err, strict=.true.)
+            if (.not. allocated(err)) call input%read_file(path, err)
             call remove_input(path)
             call check_moist_error(error, err)
             if (allocated(error)) return
@@ -592,7 +591,7 @@ contains
       write (unit, "(a)") "[potential]", "q = [-1.0]", "[solvent]", 'name = "methanol"', "temperature = 310.0", &
          & "pressure = 2.0e5", 'closure = "KH"', "[solvent.potential]", 'lj = "uff"', 'charges = "resp-solvent"'
       close (unit)
-      call input_1d%read_file(path, err, strict=.true.)
+      call input_1d%read_file(path, err)
       call remove_input(path)
       call check_moist_error(error, err)
       if (allocated(error)) return
@@ -685,9 +684,9 @@ contains
       write (unit, "(a)") "[potential]", 'lj = ["GAFF2", " uff"]', 'charges = "none"', &
          & "[solvent.potential]", 'lj = "cspce"'
       close (unit)
-      call input%read_file(path, err, strict=.true.)
+      call input%read_file(path, err)
       if (.not. allocated(err)) call input%write_file(path, err)
-      if (.not. allocated(err)) call input%read_file(path, err, strict=.true.)
+      if (.not. allocated(err)) call input%read_file(path, err)
       call remove_input(path)
       call check_moist_error(error, err)
       if (allocated(error)) return
@@ -830,7 +829,7 @@ contains
       write (unit, "(a)") "[potential]", 'charges = "none"', "[solvent.potential]", 'charges = "ec"', &
          & "[solvent.potential.ec]", "outer_distance = 2.0"
       close (unit)
-      call input%read_file(path, err, strict=.true.)
+      call input%read_file(path, err)
       call remove_input(path)
       call check(error, allocated(err), more="EC charges were accepted on the solvent side")
       if (allocated(error)) return
@@ -868,9 +867,9 @@ contains
          & "outer_distance = 3.5", "switch_width = 0.5", "restraint_strength = -1.0", "charge_penalty = 0.2", &
          & "multipole_order = 2", "multipole_restraint = 2.5e-6"
       close (unit)
-      call input%read_file(path, err, strict=.true.)
+      call input%read_file(path, err)
       if (.not. allocated(err)) call input%write_file(path, err)
-      if (.not. allocated(err)) call input%read_file(path, err, strict=.true.)
+      if (.not. allocated(err)) call input%read_file(path, err)
       call remove_input(path)
       call check_moist_error(error, err)
       if (allocated(error)) return
@@ -907,7 +906,7 @@ contains
       if (allocated(error)) return
       write (unit, "(a)") "[potential]", 'charges = "ec"', "[potential.ec]", "exclusion_start = 9.0"
       close (unit)
-      call input%read_file(path, err, strict=.true.)
+      call input%read_file(path, err)
       call remove_input(path)
       call check(error, allocated(err), more="obsolete EC exclusion_start accepted")
       if (allocated(error)) return
@@ -935,7 +934,7 @@ contains
          & 'file = "water.mbin"', "interval = 3", 'directory = "cache"', &
          & "[checkpoint.uv]", 'guess = "start.mbin"', "interval = 2"
       close (unit)
-      call input%read_file(path, err, strict=.true.)
+      call input%read_file(path, err)
       call remove_input(path)
       call check_moist_error(error, err)
       if (allocated(error)) return

@@ -4,7 +4,7 @@ module test_moz_1d_gradient
    use mctc_io, only: structure_type
    use testdrive, only: unittest_type, new_unittest, error_type, check, test_failed
    use moist_context, only: moist_context_type, new_context
-   use moist_math_packed_sym, only: packed_index_lut, npair_from_ns
+   use moist_math_packed, only: packed_index_lut, npair_from_ns
    use moist_math_grid_radial_grid, only: moist_math_grid_radial_type, new_uniform_radial_pair
    use moist_model_moz_solvent_vv_kernel, only: vv_intramolecular, vv_intramolecular_adjoint
    use moist_model_moz_1d_equation, only: uv_equation_type

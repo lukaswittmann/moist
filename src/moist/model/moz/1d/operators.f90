@@ -4,7 +4,7 @@ module moist_model_moz_1d_operators
    use, intrinsic :: iso_fortran_env, only: int64
    use mctc_env, only: wp, error_type, fatal_error
    use moist_math_grid_radial_grid, only: moist_math_grid_radial_type
-   use moist_math_packed_sym, only: packed_index_lut, npair_from_ns
+   use moist_math_packed, only: packed_index_lut, npair_from_ns
    use moist_model_moz_solvent_vv, only: solvent_vv_type
    use moist_model_moz_solvent_vv_kernel, only: vv_intramolecular
    use moist_model_moz_potential_sites, only: potential_sites_type

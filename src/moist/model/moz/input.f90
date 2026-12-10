@@ -12,7 +12,7 @@
 !>
 !>    type(model_moz_3d_input_type) :: input
 !>    type(model_moz_3d_type) :: model
-!>    call input%read_file("rism.toml", error, strict=.true.)
+!>    call input%read_file("rism.toml", error)
 !>    if (.not. allocated(error)) call new_moz_3d_model(model, ctx, input, error)
 !>    if (.not. allocated(error)) call model%update(mol, error)
 module moist_model_moz_input
