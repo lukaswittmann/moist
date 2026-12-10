@@ -15,7 +15,6 @@ module moist_cli
       & check_symmetry_parameters
    use mctc_env, only: error_type, fatal_error, wp
    use mctc_io, only: get_filetype
-   use mctc_io_codata2018, only: standard_atmosphere
    use mctc_io_utils, only: to_lower
    use moist, only: get_moist_version
    use moist_output_ascii, only: moist_header, moist_build_header
@@ -57,8 +56,10 @@ module moist_cli
 
       ! System info
       real(wp), allocatable :: charge
-      real(wp) :: temperature = 298.15_wp
-      real(wp) :: pressure_si = standard_atmosphere
+      !> Explicit CLI temperature override in K
+      real(wp), allocatable :: temperature
+      !> Explicit CLI pressure override in Pa
+      real(wp), allocatable :: pressure_si
       character(64) :: solvent = ""
 
       logical :: json = .false.
@@ -66,6 +67,8 @@ module moist_cli
       logical :: grad = .false.
       logical :: numgrad = .false.
 
+      logical :: read_parameters = .false.
+      character(256) :: parameters_path = ""
       logical :: writeenergy = .false.
 
       integer :: verbosity = 4
@@ -119,7 +122,7 @@ contains
       type(ArgumentParser), save :: parser
       type(ArgumentParser), save :: general_parent
       type(ArgumentParser), save :: model_parser
-      type(ArgumentParser), save :: model_subparsers(1)
+      type(ArgumentParser), save :: model_subparsers(2)
       type(ArgumentParser), save :: cavity_parser
       type(ArgumentParser), save :: cavity_subparsers(5)
       type(ArgumentParser), save :: drop_parser
@@ -130,11 +133,12 @@ contains
       type(ArgumentParser), save :: mt_subparsers(3)
       type(ArgumentParser), save :: solvent_parser
       type(Namespace) :: args
-      type(subsubparser_spec) :: model_specs(1)
+      type(subsubparser_spec) :: model_specs(2)
       type(subsubparser_spec) :: cavity_specs(5)
 
       character(len=:), allocatable :: version_string
       character(len=32) :: command
+      character(len=256) :: str_tmp
       integer :: verbose_count, quiet_count
       logical :: show_citation, show_license
 
@@ -156,8 +160,10 @@ contains
 
       call parser%add_subparsers(title="subcommands", dest="command")
 
-      call model_specs(1)%init("gems", "GEMS model", "moist model gems", &
-                               "Run the GEMS solvation model")
+      call model_specs(1)%init("rism1d", "1D solute-solvent RISM", "moist model rism1d", &
+                               "Run 1D solute-solvent RISM with an internal bulk solvent solve")
+      call model_specs(2)%init("rism3d", "3D solute-solvent RISM", "moist model rism3d", &
+                               "Run 3D solute-solvent RISM with an internal bulk solvent solve")
 
       call cavity_specs(1)%init("numsa", "NUMSA cavity", "moist cavity numsa", &
                                 "Construct NUMSA cavities")
@@ -219,7 +225,7 @@ contains
       select case (trim(command))
       case ("model")
          if (.not. args%has_key("model_mode")) then
-            call fatal_error(error, "Currently no model is available.")
+            call fatal_error(error, "Select one of: rism1d or rism3d")
             return
          end if
 
@@ -237,12 +243,16 @@ contains
          end if
 
          if (args%has_key("temperature")) then
+            allocate (config%temperature)
             call args%get("temperature", config%temperature)
          end if
 
          if (args%has_key("pressure")) then
+            allocate (config%pressure_si)
             call args%get("pressure", config%pressure_si)
          end if
+
+         if (args%has_key("grad")) call args%get("grad", config%grad)
 
          if (args%has_key("numgrad")) then
             call args%get("numgrad", config%numgrad)
@@ -251,6 +261,12 @@ contains
 
          if (args%has_key("writeenergy")) then
             call args%get("writeenergy", config%writeenergy)
+         end if
+
+         if (args%has_key("parameters_path")) then
+            call args%get("parameters_path", str_tmp)
+            config%parameters_path = trim(adjustl(str_tmp))
+            if (len_trim(config%parameters_path) > 0) config%read_parameters = .true.
          end if
 
       case ("cavity")
@@ -454,8 +470,10 @@ contains
       end subroutine setup_model_parser
 
       !> Add model arguments shared by all model type subcommands
-      !> @param[inout] p Model type parser receiving shared options
+      !>
+      !> @param[inout] p  model type parser receiving shared options
       subroutine add_model_shared_arguments(p)
+         !> Model type parser receiving shared options
          type(ArgumentParser), intent(inout) :: p
          integer :: grp_system, grp_io, grp_advanced
 
@@ -472,7 +490,7 @@ contains
          call p%add_argument("-c", "--charge", &
                              data_type="real", &
                              metavar="REAL", &
-                             help="Molecular charge, overwrites .CHRG file", &
+                             help="Total molecular charge, overrides input and .CHRG", &
                              group_idx=grp_system)
          call p%add_argument("-s", "--solvent", &
                              default_val="", &
@@ -481,14 +499,12 @@ contains
                              help="Solvent name", &
                              group_idx=grp_system)
          call p%add_argument("--temperature", &
-                             default_val=298.15_wp, &
                              action=not_less_than(0.0_wp), &
                              data_type="real", &
                              metavar="REAL", &
                              help="Temperature in Kelvin", &
                              group_idx=grp_system)
          call p%add_argument("--pressure", &
-                             default_val=standard_atmosphere, &
                              action=not_less_than(0.0_wp), &
                              data_type="real", dest="pressure", &
                              metavar="REAL", &
@@ -498,6 +514,17 @@ contains
          call p%add_argument("-w", "--writeenergy", action="store_true", &
                              help="Write energy to .GSOLV file", &
                              group_idx=grp_io)
+         call p%add_argument("-p", "--parameters", &
+                             default_val="", &
+                             print_default=.false., &
+                             dest="parameters_path", &
+                             metavar="PATH", &
+                             help="Path to model input (.toml preferred; .json also supported)", &
+                             group_idx=grp_io)
+
+         call p%add_argument("-g", "--grad", action="store_true", &
+                             help="Calculate analytical solvation gradients", &
+                             group_idx=grp_advanced)
          call p%add_argument("--numgrad", action="store_true", &
                              help="Calculate numerical gradients", &
                              group_idx=grp_advanced)

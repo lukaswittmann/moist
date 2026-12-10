@@ -7,7 +7,7 @@ module moist_math_boys
    implicit none(type, external)
    private
 
-   public :: boys0, boys01, boys012, boys_x_far, boys_x_taylor
+   public :: boys0, boys01, boys012, boys0123, boys_x_far, boys_x_taylor
    public :: dboysfun1, dboysfun12, zboysfun00
 
    !* -------------------------- Beylkin & Beylkin fast boys -------------------------- *!
@@ -497,5 +497,44 @@ contains
       end if
 
    end subroutine boys012
+
+   !> Boys functions F0(x) to F3(x) and the Gaussian factor exp(-x)
+   !>
+   !> - F0, F1, F2 and exp(-x) from `boys012`
+   !> - F3 up to `boys_x_taylor`: series sum_k (-x)**k/(k! (2k + 7)), no cancellation near x = 0
+   !> - Above: upward recursion F3 = (5 F2 - exp(-x))/(2x); asymptotic 5 F2/(2x) from `boys_x_far`
+   !>
+   !> @param[in]  x   Boys argument, x >= 0
+   !> @param[out] f0  Boys function F0(x)
+   !> @param[out] f1  Boys function F1(x)
+   !> @param[out] f2  Boys function F2(x)
+   !> @param[out] f3  Boys function F3(x)
+   !> @param[out] ex  exp(-x), zero from `boys_x_far`
+   pure subroutine boys0123(x, f0, f1, f2, f3, ex)
+      !> Boys argument
+      real(wp), intent(in) :: x
+      !> Boys functions F0(x) to F3(x)
+      real(wp), intent(out) :: f0, f1, f2, f3
+      !> Gaussian factor exp(-x)
+      real(wp), intent(out) :: ex
+      !> Series term (-x)**k/k!
+      real(wp) :: term
+      integer :: k
+
+      call boys012(x, f0, f1, f2, ex)
+      if (x <= boys_x_taylor) then
+         ! 0.5**19/19! < 1e-22: 19 terms reach double precision on the whole series range
+         f3 = 0.0_wp
+         term = 1.0_wp
+         do k = 0, 18
+            f3 = f3 + term/real(2*k + 7, wp)
+            term = -term*x/real(k + 1, wp)
+         end do
+      else if (x >= boys_x_far) then
+         f3 = 2.5_wp*f2/x
+      else
+         f3 = 0.5_wp*(5.0_wp*f2 - ex)/x
+      end if
+   end subroutine boys0123
 
 end module moist_math_boys

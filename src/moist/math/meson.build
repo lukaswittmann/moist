@@ -9,6 +9,7 @@ subdir('symmetry')
 
 srcs += files(
   'adjacency.f90',
+  'kdtree.f90',
   'lapack.f90',
   'blas.f90',
   'linalg.f90',
@@ -18,6 +19,7 @@ srcs += files(
   'smoothing.f90',
   'smoothstep.f90',
   'packed.f90',
+  'orthogonalization.f90',
   'trigonometry.f90',
   'grid.f90',
   'fft.f90',
