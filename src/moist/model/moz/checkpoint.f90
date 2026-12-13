@@ -8,8 +8,8 @@
 !> - A state seeds a solve of the same kind with the same site lists, on any grid:
 !>   - `identity`: atom-centered grids with the same atomic grids on built-in Lebedev
 !>     angular grids, both with the position of each point among the unpruned points,
-!>     which moves with its atom; the points retained at both structures are seeded, and
-!>     no other method is tried for such a state
+!>     which moves with its atom. A significant fitted rotation instead uses the mapped
+!>     points because the angular directions are fixed in the lab frame
 !>   - `copy`: current points that coincide with a stored point after the rigid fit of the
 !>     solute take its value, for every kind of grid
 !>   - from Cartesian grids `fourier` onto Cartesian grids and `trilinear` onto others,
@@ -576,9 +576,9 @@ contains
    !> Method that moves a state onto the points of a header, from metadata alone
    !>
    !> - `identity` for atom-centered grids with the same atomic grids on built-in Lebedev
-   !>   angular grids, both with point positions among the unpruned points; it is final,
-   !>   also when it covers no point; otherwise the grid transfer from the stored layout
-   !>   onto the header layout, after the rigid fit of the solute for 3D grids
+   !>   angular grids with point indices and no significant fitted rotation. If the
+   !>   coordinates are unavailable the indices alone still suffice. Otherwise use
+   !>   the grid transfer after the rigid fit of the solute for 3D grids
    !> - Interpolating a 3D field needs its long-range tail; without one only exact copies
    !>   apply
    !> - A method that covers no point is no method
@@ -620,26 +620,46 @@ contains
       character(len=:), allocatable :: tail_reason, layout_reason
       logical, allocatable :: covered(:)
       integer :: n
+      logical :: have_coordinates, by_index
+      !> Maximum frame rotation in radians for matching fixed Lebedev directions.
+      real(wp), parameter :: angle_tol = 1.0e-3_wp
 
       method = ""
       reason = "no method for these grids"
       if (present(nthreads)) options%nthreads = nthreads
       if (present(check_only)) options%check_only = check_only
-      ! Atom-centered grids with the same atomic grids: points follow their atoms
-      if (allocated(state%grid%point_index) .and. allocated(header%grid%point_index)) then
-         if (same_shells(state, header) .and. known_angular_grid(state) .and. known_angular_grid(header)) then
-            if (size(header%grid%point_index) == npoint) then
-               allocate (covered(npoint))
-               call match_cover(state%grid%point_index, header%grid%point_index, covered)
-               if (any(covered)) then
-                  method = "identity"
-                  reason = ""
-               else
-                  reason = "covers no point of this grid"
-               end if
-               return
-            end if
+      by_index = allocated(state%grid%point_index) .and. allocated(header%grid%point_index)
+      if (by_index) by_index = size(header%grid%point_index) == npoint .and. same_shells(state, header) &
+         & .and. known_angular_grid(state) .and. known_angular_grid(header)
+      have_coordinates = allocated(state%solute_xyz) .and. allocated(header%solute_xyz)
+      if (have_coordinates .and. layout_kind(state%grid) /= layout_radial) then
+         if (any(shape(state%solute_xyz) /= shape(header%solute_xyz))) then
+            reason = "solute coordinates differ in shape"
+            return
          end if
+         if (.not. all(ieee_is_finite(state%solute_xyz)) .or. .not. all(ieee_is_finite(header%solute_xyz))) then
+            reason = "solute coordinates not finite"
+            return
+         end if
+         call fit_rigid(state%solute_xyz, header%solute_xyz, fit, error)
+         if (allocated(error)) then
+            reason = error%message
+            return
+         end if
+         ! A point follows its atom, but its angular direction does not rotate.
+         ! The trace of a rotation through theta is 1 + 2 cos(theta).
+         if (by_index) by_index = fit%rot(1, 1) + fit%rot(2, 2) + fit%rot(3, 3) >= 1.0_wp + 2.0_wp*cos(angle_tol)
+      end if
+      if (by_index) then
+         allocate (covered(npoint))
+         call match_cover(state%grid%point_index, header%grid%point_index, covered)
+         if (any(covered)) then
+            method = "identity"
+            reason = ""
+         else
+            reason = "covers no point of this grid"
+         end if
+         return
       end if
       select case (layout_kind(state%grid))
       case (layout_radial)
@@ -651,26 +671,13 @@ contains
          if (size(header%grid%r) /= npoint) return
          call transfer%prepare(state%grid, header%grid, error, options=options)
       case (layout_cartesian, layout_points)
-         if (.not. allocated(state%solute_xyz) .or. .not. allocated(header%solute_xyz)) then
+         if (.not. have_coordinates) then
             reason = "solute coordinates missing"
-            return
-         end if
-         if (any(shape(state%solute_xyz) /= shape(header%solute_xyz))) then
-            reason = "solute coordinates differ in shape"
-            return
-         end if
-         if (.not. all(ieee_is_finite(state%solute_xyz)) .or. .not. all(ieee_is_finite(header%solute_xyz))) then
-            reason = "solute coordinates not finite"
             return
          end if
          call header%grid%validate(n, layout_reason, coordinates=.true.)
          if (n /= npoint) then
             reason = "the current grid has no points"
-            return
-         end if
-         call fit_rigid(state%solute_xyz, header%solute_xyz, fit, error)
-         if (allocated(error)) then
-            reason = error%message
             return
          end if
          ! Without a tail only exact copies move the physical t

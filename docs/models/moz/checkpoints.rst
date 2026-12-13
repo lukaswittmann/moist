@@ -36,6 +36,9 @@ A state that ``identity`` applies to is moved by it alone; for any other state t
 
 - ``identity``: molecular grids with the same atomic grids (shell radii and angular point counts per atom) on the built-in Lebedev angular grids.
   Each point is named by its position among the unpruned points (atom, radial shell, angular point), which moves with its atom.
+  The angular directions stay fixed in the lab frame. When both solute geometries are available,
+  a fitted rotation greater than 0.001 radians switches the transfer to ``copy`` or ``points``.
+  Translations and smaller rotations keep the same angular indices, as do states without solute coordinates.
   Pruning depends on the structure, so the stored values go to the points retained at both structures.
 - ``copy``: a current point within 1e-9 bohr of exactly one stored point, once the stored solute is fitted onto the current one, takes its value: the same grid, any other grid restarting on itself, the same box around a translated solute, the shared points of a box larger by an even number of points along each axis with the same spacing, or of a longer radial grid.
   Points at two stored points that close are not copied.

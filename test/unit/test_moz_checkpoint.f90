@@ -1950,8 +1950,53 @@ contains
       store%header%grid%point_index = stored_points
       call store%load_guess(ctx, beta, ur_lr, 4, guess)
       call check(error, allocated(guess), more="state covering every point refused without a mask")
+      if (allocated(error)) return
+      call check_molecular_rotation(ctx, error)
       call ctx%delete()
    end subroutine check_points_guess
+
+   !> The six directions on a shell stay in the lab frame when its atom moves.
+   subroutine check_molecular_rotation(ctx, error)
+      type(moist_context_type), intent(in) :: ctx
+      type(error_type), allocatable, intent(out) :: error
+      type(moz_checkpoint_state_type) :: state, header
+      real(wp), allocatable :: guess(:, :)
+      logical, allocatable :: matched(:)
+      character(len=:), allocatable :: method, reason
+      real(wp) :: offsets(3, 6), ur_lr(6, 2)
+      integer, parameter :: rotated(6) = [4, 3, 1, 2, 5, 6]
+      integer :: i
+
+      ! Retain only the first shell of the second atom, in +/- x, y, z order.
+      call molecular_state(state, [13, 14, 15, 16, 17, 18])
+      allocate (state%solute_xyz(3, 2), source=0.0_wp)
+      state%solute_xyz(1, 2) = 2.0_wp
+      offsets = 0.0_wp
+      do i = 1, 3
+         offsets(i, 2*i - 1:2*i) = [1.0_wp, -1.0_wp]*state%grid%shell_radius(3)
+      end do
+      state%grid%xyz = offsets + spread(state%solute_xyz(:, 2), 2, 6)
+      header = header_of(state)
+      ur_lr = 0.125_wp
+
+      ! A quarter turn about z maps each target direction back to a stored one.
+      header%solute_xyz(:, 2) = [0.0_wp, 2.0_wp, 0.0_wp]
+      header%grid%xyz = offsets + spread(header%solute_xyz(:, 2), 2, 6)
+      call moz_checkpoint_guess(state, header, ctx, 1.0_wp, ur_lr, guess, matched, method, reason)
+      call check(error, method == "copy" .and. allocated(guess), more="rotated shell was not mapped: "//reason)
+      if (allocated(error)) return
+      call check(error, all(matched) .and. all(guess == state%tr(rotated, :) - ur_lr), &
+         & more="rotated shell kept lab-frame field values")
+      if (allocated(error)) return
+
+      ! A small stretch with a small transverse displacement keeps angular indices.
+      header%solute_xyz(:, 2) = [2.0005_wp, 0.0002_wp, 0.0_wp]
+      header%grid%xyz = offsets + spread(header%solute_xyz(:, 2), 2, 6)
+      call moz_checkpoint_guess(state, header, ctx, 1.0_wp, ur_lr, guess, matched, method, reason)
+      call check(error, method == "identity" .and. allocated(guess), more="small geometry step lost identity: "//reason)
+      if (allocated(error)) return
+      call check(error, all(matched) .and. all(guess == state%tr - ur_lr), more="geometry step changed shell indices")
+   end subroutine check_molecular_rotation
 
    !> Point positions and atomic grids survive a file round trip; a file without point
    !> positions is still offered, with its coordinates
