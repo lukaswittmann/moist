@@ -49,6 +49,9 @@ module test_moz_solver
       integer :: residual_mode = 0, jvp_mode = 0
       !> Observe attempts to change the frozen primal linearization.
       integer, pointer :: linearizations => null()
+      !> Count transpose products and optionally return a NaN on a selected call.
+      integer, pointer :: transpose_calls => null()
+      integer :: nan_on_call = 0
    contains
       procedure :: residual => linear_residual
       procedure :: has_jvp => linear_has_jvp
@@ -1085,13 +1088,34 @@ contains
       real(wp), parameter :: expected(2) = [0.75_wp, -1.25_wp]
       real(wp) :: rhs(2, 1)
       real(wp), allocatable :: solution(:, :)
-      integer, target :: linearizations
-      integer :: matrix_case, mode
+      integer, target :: linearizations, calls
+      integer :: matrix_case, mode, one_step_calls
       type(moist_context_type), target :: ctx
 
       call new_context(ctx, nthreads=0, verbosity=0)
       linearizations = 0
       evaluator%linearizations => linearizations
+      ! This nonsymmetric system converges in one refinement. Raising the
+      ! limit must not trigger more transpose products after convergence.
+      rhs(:, 1) = [1.0_wp, 0.0_wp]
+      evaluator%transpose_calls => calls
+      calls = 0
+      call solve_adjoint(ctx, evaluator, rhs, solution, merr, tolerance=1.0e-11_wp, max_iter=1)
+      call check(error, .not. allocated(merr) .and. calls > 0, "One adjoint refinement should suffice")
+      if (allocated(error)) return
+      one_step_calls = calls
+      calls = 0
+      call solve_adjoint(ctx, evaluator, rhs, solution, merr, tolerance=1.0e-11_wp)
+      call check(error, .not. allocated(merr) .and. calls == one_step_calls, "Repeated a converged refinement")
+      if (allocated(error)) return
+      ! A callback can report success yet return a nonfinite final product.
+      evaluator%nan_on_call = one_step_calls
+      calls = 0
+      call solve_adjoint(ctx, evaluator, rhs, solution, merr, tolerance=1.0e-11_wp, max_iter=1)
+      call check(error, allocated(merr) .and. .not. allocated(solution), "Accepted a nonfinite final residual")
+      if (allocated(error)) return
+      nullify (evaluator%transpose_calls)
+
       do matrix_case = 1, 2
          if (matrix_case == 2) evaluator%matrix = reshape([1.0_wp, 2.0_wp, -2.0_wp, 1.0_wp], [2, 2])
          rhs(:, 1) = matmul(transpose(evaluator%matrix), expected)
@@ -2346,6 +2370,10 @@ contains
          return
       end if
       jtv = matmul(transpose(self%matrix), direction)
+      if (associated(self%transpose_calls)) then
+         self%transpose_calls = self%transpose_calls + 1
+         if (self%transpose_calls == self%nan_on_call) jtv = ieee_value(0.0_wp, ieee_quiet_nan)
+      end if
       if (self%jvp_mode == 2) jtv = ieee_value(0.0_wp, ieee_quiet_nan)
       if (self%jvp_mode == 3) jtv = 0.0_wp
    end subroutine linear_adjoint

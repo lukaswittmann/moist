@@ -149,6 +149,10 @@ contains
             return
          end if
          rms = sqrt(sum(residual**2)/real(size(residual), wp))
+         if (.not. ieee_is_finite(rms)) then
+            call fatal_error(error, "Adjoint residual of the guess is non-finite")
+            return
+         end if
       end if
       if (rms <= tol) then
          call move_alloc(x, solution)
@@ -212,16 +216,17 @@ contains
          call solver%outer_step(linear, x, next, rms, feasible, error)
          if (allocated(error)) return
          if (.not. feasible) exit
-         if (rms <= tol) exit
+         ! outer_step reports the norm at x. Check the proposed iterate
+         ! before starting another Krylov solve on an already small residual.
+         call linear%residual(next, residual, feasible, error)
+         if (allocated(error)) return
+         if (.not. feasible) exit
+         rms = sqrt(sum(residual**2)/real(size(residual), wp))
+         if (.not. ieee_is_finite(rms)) exit
          x = next
+         if (rms <= tol) return
       end do
-      call linear%residual(x, residual, feasible, error)
-      if (allocated(error)) return
-      rms = sqrt(sum(residual**2)/real(size(residual), wp))
-      if (.not. feasible .or. rms > tol) then
-         call fatal_error(error, "Transpose system did not reach the requested adjoint tolerance")
-         return
-      end if
+      call fatal_error(error, "Transpose system did not reach the requested adjoint tolerance")
    end subroutine adjoint_refine
 
    !> Evaluate the frozen linear transpose residual
