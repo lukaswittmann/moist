@@ -1318,10 +1318,10 @@ contains
       real(wp), parameter :: steps(3) = [1.0e-6_wp, 1.0e-6_wp, 1.0e-4_wp]
       real(wp) :: eps
       real(wp), allocatable :: u_sr(:, :), ur_lr(:, :), uk_lr(:, :), chi(:, :), response(:, :, :), wu(:, :)
-      real(wp), allocatable :: w_sr(:, :), w_lr(:, :), w_k(:, :), lambda(:, :), du(:, :)
+      real(wp), allocatable :: w_sr(:, :), w_lr(:, :), w_k(:, :), lambda(:, :), du_r(:, :), du_k(:, :)
       real(wp), allocatable :: v_sr(:, :), v_lr(:, :), v_k(:, :)
-      real(wp) :: g_plus, g_minus, fd, dot
-      integer :: nu, nv, a, b, i, col, itab, is
+      real(wp) :: g_plus, g_minus, fd, dots(3, size(weights))
+      integer :: nu, nv, a, b, col, itab, is
       logical :: applied
 
       call new_context(ctx, nthreads=0, verbosity=0)
@@ -1354,55 +1354,52 @@ contains
       mol = solvent%structure()
       call vv_intramolecular(kgrid%r, mol%xyz, lut_u, wu)
 
+      allocate (du_r, mold=u_sr)
+      allocate (du_k, mold=uk_lr)
+      do col = 1, size(du_r, 2)
+         du_r(:, col) = (1.0_wp + 0.2_wp*col)*exp(-((rgrid%r - 6.0_wp)/1.5_wp)**2)
+         du_k(:, col) = (1.0_wp + 0.2_wp*col)*exp(-((kgrid%r - 1.5_wp)/0.8_wp)**2)
+      end do
+      call solve_terms(u_sr, ur_lr, uk_lr, g_plus)
+      if (allocated(error)) return
       do is = 1, size(weights)
-         call solve_terms(u_sr, ur_lr, uk_lr, g_plus)
-         if (allocated(error)) return
          call problem%response(filters, 1.0e-10_wp, w_sr, w_lr, w_k, lambda, err, &
             & free_energy_weight=weights(is))
          call check_moist_error(error, err)
          if (allocated(error)) return
-         do itab = 1, 3
-            eps = steps(itab)
-            allocate (du, mold=u_sr)
-            do col = 1, size(du, 2)
-               do i = 1, size(du, 1)
-                  if (itab == 3) then
-                     du(i, col) = (1.0_wp + 0.2_wp*col)*exp(-((kgrid%r(i) - 1.5_wp)/0.8_wp)**2)
-                  else
-                     du(i, col) = (1.0_wp + 0.2_wp*col)*exp(-((rgrid%r(i) - 6.0_wp)/1.5_wp)**2)
-                  end if
-               end do
-            end do
-            v_sr = u_sr
-            v_lr = ur_lr
-            v_k = uk_lr
-            select case (itab)
-            case (1)
-               v_sr = u_sr + eps*du
-               dot = sum(w_sr*du)
-            case (2)
-               v_lr = ur_lr + eps*du
-               dot = sum(w_lr*du)
-            case default
-               v_k = uk_lr + eps*du
-               dot = sum(w_k*du)
-            end select
-            call solve_terms(v_sr, v_lr, v_k, g_plus)
-            if (allocated(error)) return
-            select case (itab)
-            case (1)
-               v_sr = u_sr - eps*du
-            case (2)
-               v_lr = ur_lr - eps*du
-            case default
-               v_k = uk_lr - eps*du
-            end select
-            call solve_terms(v_sr, v_lr, v_k, g_minus)
-            if (allocated(error)) return
+         dots(:, is) = [sum(w_sr*du_r), sum(w_lr*du_r), sum(w_k*du_k)]
+      end do
+
+      ! Each pair of perturbed solves supplies every objective weight.
+      do itab = 1, 3
+         eps = steps(itab)
+         v_sr = u_sr
+         v_lr = ur_lr
+         v_k = uk_lr
+         select case (itab)
+         case (1)
+            v_sr = u_sr + eps*du_r
+         case (2)
+            v_lr = ur_lr + eps*du_r
+         case default
+            v_k = uk_lr + eps*du_k
+         end select
+         call solve_terms(v_sr, v_lr, v_k, g_plus)
+         if (allocated(error)) return
+         select case (itab)
+         case (1)
+            v_sr = u_sr - eps*du_r
+         case (2)
+            v_lr = ur_lr - eps*du_r
+         case default
+            v_k = uk_lr - eps*du_k
+         end select
+         call solve_terms(v_sr, v_lr, v_k, g_minus)
+         if (allocated(error)) return
+         do is = 1, size(weights)
             fd = weights(is)*(g_plus - g_minus)/(2.0_wp*eps)
-            call check(error, dot, fd, rel=.true., thr=1.0e-5_wp, more="table adjoint differs from central differences")
+            call check(error, dots(itab, is), fd, rel=.true., thr=1.0e-5_wp, more="table adjoint differs from central differences")
             if (allocated(error)) return
-            deallocate (du)
          end do
       end do
 

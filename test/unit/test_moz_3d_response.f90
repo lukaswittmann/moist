@@ -22,6 +22,7 @@ module test_moz_3d_response
    use moist_model_moz_solver, only: moist_model_moz_solver_statistics_type
    use moist_model_moz_3d_type, only: model_moz_3d_type, new_moz_3d_model
    use moist_model_moz_solvent_vv, only: solvent_vv_type
+   use moist_model_moz_thermodynamics, only: model_moz_3d_thermodynamics_type
    use moist_model_moz_potential, only: lj_cspce, coulomb_spce, monopole_type, ec_charges_type, potential_sites_type, &
       & custom_lj_type, new_custom_lj, fixed_charges_type, new_fixed_charges
    use moist_channels_coupling, only: coupling_type
@@ -254,7 +255,7 @@ contains
       real(wp), allocatable :: sr(:, :), lr(:, :), wr(:, :), wl(:, :), lambda(:, :), direction(:, :)
       real(wp), allocatable :: vs(:, :), vl(:, :), old_wr(:, :), old_wl(:, :)
       complex(wp), allocatable :: uk(:, :), wk(:, :), dk(:, :), vk(:, :), old_wk(:, :)
-      real(wp) :: gp, gm, dp, dm, fd, dot, max_error, eps
+      real(wp) :: gp, gm, dp, dm, fd, dot, dots(4, size(shifts)), max_error, eps
       integer :: ic, is, itab, i, col
       type(moist_context_type), target :: ctx
 
@@ -283,9 +284,11 @@ contains
       params%solver%adjoint%max_krylov = 50
       do ic = 1, size(closures)
          params%closure = trim(closures(ic))
+         ! All seeds use the same primal. Contract each response before the
+         ! displaced solves replace the problem, then reuse both differences.
+         call solve_terms(sr, lr, uk, gp, dp)
+         if (allocated(error)) return
          do is = 1, size(shifts)
-            call solve_terms(sr, lr, uk, gp, dp)
-            if (allocated(error)) return
             call problem%response(shifts(is), 1.0e-10_wp, wr, wl, wk, lambda, err, free_energy_weight=weights(is))
             if (allocated(err)) then
                write (*, "(a,a,a,i0)") "  response failed for ", trim(closures(ic)), ", seed=", is
@@ -295,38 +298,41 @@ contains
             call check(error, problem%solver%workspace%capacity() == 12, &
                & more="3D response ignored its configured restart")
             if (allocated(error)) return
-            do itab = 1, 4
-               vs = sr
-               vl = lr
-               vk = uk
-               select case (itab)
-               case (1)
-                  vs = sr + eps*direction
-                  dot = sum(wr*direction)
-               case (2)
-                  vl = lr + eps*direction
-                  dot = sum(wl*direction)
-               case (3)
-                  vk = uk + eps*real(dk, wp)
-                  dot = real(sum(conjg(wk)*real(dk, wp)), wp)
-               case default
-                  vk = uk + cmplx(0.0_wp, eps, wp)*aimag(dk)
-                  dot = real(sum(conjg(wk)*cmplx(0.0_wp, 1.0_wp, wp)*aimag(dk)), wp)
-               end select
-               call solve_terms(vs, vl, vk, gp, dp)
-               if (allocated(error)) return
-               select case (itab)
-               case (1)
-                  vs = sr - eps*direction
-               case (2)
-                  vl = lr - eps*direction
-               case (3)
-                  vk = uk - eps*real(dk, wp)
-               case default
-                  vk = uk - cmplx(0.0_wp, eps, wp)*aimag(dk)
-               end select
-               call solve_terms(vs, vl, vk, gm, dm)
-               if (allocated(error)) return
+            dots(1, is) = sum(wr*direction)
+            dots(2, is) = sum(wl*direction)
+            dots(3, is) = real(sum(conjg(wk)*real(dk, wp)), wp)
+            dots(4, is) = real(sum(conjg(wk)*cmplx(0.0_wp, 1.0_wp, wp)*aimag(dk)), wp)
+         end do
+         do itab = 1, 4
+            vs = sr
+            vl = lr
+            vk = uk
+            select case (itab)
+            case (1)
+               vs = sr + eps*direction
+            case (2)
+               vl = lr + eps*direction
+            case (3)
+               vk = uk + eps*real(dk, wp)
+            case default
+               vk = uk + cmplx(0.0_wp, eps, wp)*aimag(dk)
+            end select
+            call solve_terms(vs, vl, vk, gp, dp)
+            if (allocated(error)) return
+            select case (itab)
+            case (1)
+               vs = sr - eps*direction
+            case (2)
+               vl = lr - eps*direction
+            case (3)
+               vk = uk - eps*real(dk, wp)
+            case default
+               vk = uk - cmplx(0.0_wp, eps, wp)*aimag(dk)
+            end select
+            call solve_terms(vs, vl, vk, gm, dm)
+            if (allocated(error)) return
+            do is = 1, size(shifts)
+               dot = dots(itab, is)
                fd = (weights(is)*(gp - gm) + shifts(is)*(dp - dm)/beta)/(2.0_wp*eps)
                max_error = max(max_error, abs(fd - dot)/max(1.0e-3_wp, abs(fd)))
                call check(error, dot, fd, thr=2.0e-6_wp*max(1.0e-3_wp, abs(fd)), &
@@ -1068,7 +1074,7 @@ contains
       real(wp), allocatable :: sr(:, :), lr(:, :), wr(:, :), wl(:, :), lambda(:, :), dx(:, :), dw(:)
       real(wp), allocatable :: old_wr(:, :), old_wl(:, :)
       complex(wp), allocatable :: uk(:, :), wk(:, :), old_wk(:, :)
-      real(wp) :: ep, em, g, d, dot, seed, shift, max_error
+      real(wp) :: ep, em, g, d, gp, gm, dp, dm, dot, seed, shift, max_error
       integer :: i, ic, is
       type(moist_context_type), target :: ctx
 
@@ -1092,6 +1098,26 @@ contains
       max_error = 0.0_wp
       do ic = 1, size(closures)
          params%closure = trim(closures(ic))
+         ! Geometry perturbations are independent of the objective weights.
+         ! The Cartesian direction is identically zero.
+         gp = 0.0_wp
+         gm = 0.0_wp
+         dp = 0.0_wp
+         dm = 0.0_wp
+         if (kind /= 1) then
+            allocate (moved, source=grid)
+            moved%xyz = grid%xyz + eps*dx
+            moved%w = grid%w + eps*dw
+            call solve_geometry(moved, gp, dp)
+            if (allocated(error)) return
+            moved%xyz = grid%xyz - eps*dx
+            moved%w = grid%w - eps*dw
+            call solve_geometry(moved, gm, dm)
+            if (allocated(error)) return
+            deallocate (moved)
+         end if
+         call solve_geometry(grid, g, d)
+         if (allocated(error)) return
          do is = 1, 3
             seed = 1.0_wp
             shift = 0.0_wp
@@ -1101,8 +1127,6 @@ contains
             else if (is == 3) then
                seed = 0.0_wp
             end if
-            call solve_geometry(grid, g, d)
-            if (allocated(error)) return
             call problem%response(shift, 1.0e-11_wp, old_wr, old_wl, old_wk, lambda, err, free_energy_weight=seed)
             call acc%init(grid%ngrid)
             if (.not. allocated(err)) call problem%response(shift, 1.0e-11_wp, wr, wl, wk, lambda, err, &
@@ -1118,18 +1142,8 @@ contains
                & 0.0_wp, thr=1.0e-10_wp, more="geometry request changed table response")
             if (allocated(error)) return
             dot = sum(acc%w_xyz*dx) + sum(acc%w_w*dw)
-            allocate (moved, source=grid)
-            moved%xyz = grid%xyz + eps*dx
-            moved%w = grid%w + eps*dw
-            call solve_geometry(moved, g, d)
-            if (allocated(error)) return
-            ep = seed*g + shift*d/beta
-            moved%xyz = grid%xyz - eps*dx
-            moved%w = grid%w - eps*dw
-            call solve_geometry(moved, g, d)
-            if (allocated(error)) return
-            em = seed*g + shift*d/beta
-            deallocate (moved)
+            ep = seed*gp + shift*dp/beta
+            em = seed*gm + shift*dm/beta
             d = (ep - em)/(2.0_wp*eps)
             max_error = max(max_error, abs(dot - d)/max(1.0e-5_wp, abs(d)))
             call check(error, dot, d, thr=2.0e-6_wp*max(1.0e-5_wp, abs(d)), &
@@ -1242,7 +1256,8 @@ contains
       real(wp), parameter :: translation(3) = [0.17_wp, -0.13_wp, 0.11_wp]
       real(wp), allocatable :: grad(:, :), delta(:, :), phi(:), spatial(:, :), host_delta(:), wphi(:)
       real(wp), allocatable :: q(:), dq(:), wq(:)
-      real(wp) :: e0, e1, ep, em, dot, fd, eps, max_error
+      real(wp) :: e0, e1, dot, fd, eps, max_error
+      real(wp) :: ep(size(corrections)), em(size(corrections)), dots(2, size(corrections))
       integer :: ic, ic0, ref, nref, direction, istep, nstep, ndirection, fd_evaluations, nrad, degree
       logical :: compact, multipole
 
@@ -1267,7 +1282,7 @@ contains
                flush (output_unit)
             end if
             call host_model(ctx, trim(corrections(ic)), mode, model, solvent, err, drism=drism, &
-               & reuse_bulk=kind == 2 .and. mode == 3, ec_order=ec_order)
+               & reuse_bulk=.true., ec_order=ec_order)
             if (.not. allocated(err)) call solvent%potential%sites(sites, err)
             call check_moist_error(error, err)
             if (allocated(error)) return
@@ -1286,20 +1301,12 @@ contains
                call check_moist_error(error, err)
                if (allocated(error)) return
             end if
-            allocate (grad(3, mol%nat), delta(3, mol%nat))
+            if (.not. allocated(grad)) allocate (grad(3, mol%nat), delta(3, mol%nat))
             do direction = 1, ndirection
-               delta = 0.0_wp
-               if (direction == 1) then
-                  delta(:, 1) = [0.13_wp, -0.21_wp, 0.17_wp]
-                  delta(:, 2) = [-0.19_wp, 0.11_wp, -0.07_wp]
-                  delta(:, 3) = [0.23_wp, 0.09_wp, -0.13_wp]
-               else
-                  delta = spread(translation, 2, mol%nat)
-               end if
-               if (direction == 1 .and. .not. compact) then
-                  call model%update(mol, err)
-               else
-                  call geometry_energy(mol, e0)
+               call set_direction(direction)
+               ! Exercise both gradient-first and cached-energy paths at the same geometry.
+               if (direction == 2 .or. compact) then
+                  call current_energy(mol, e0)
                   if (allocated(error)) return
                end if
                if (.not. allocated(err)) call model%new_coupling(coupling, err)
@@ -1360,28 +1367,37 @@ contains
                      & more="whole-system translation changes energy")
                   if (allocated(error)) return
                end if
-               do istep = 1, nstep
-                  eps = steps(istep)
-                  moved = mol
-                  moved%xyz = mol%xyz + eps*delta
-                  call geometry_energy(moved, ep)
-                  if (allocated(error)) return
-                  moved%xyz = mol%xyz - eps*delta
-                  call geometry_energy(moved, em)
-                  if (allocated(error)) return
-                  fd_evaluations = fd_evaluations + 2
-                  fd = (ep - em)/(2.0_wp*eps)
-                  max_error = max(max_error, abs(dot - fd)/max(1.0e-5_wp, abs(fd)))
-                  call check(error, dot, fd, thr=5.0e-5_wp*max(1.0e-5_wp, abs(fd)), &
-                     & more=trim(corrections(ic))//" model nuclear/host gradient")
-                  if (allocated(error)) return
-               end do
+               dots(direction, ic) = dot
                if (direction == 2) then
                   call check(error, dot, 0.0_wp, thr=1.0e-9_wp, more="whole-system translation changes energy")
                   if (allocated(error)) return
                end if
             end do
-            deallocate (grad, delta)
+         end do
+
+         ! Every displaced UV solution gives all three pressure corrections.
+         ! Use the last model for the differences after testing each selected gradient.
+         do direction = 1, ndirection
+            call set_direction(direction)
+            do istep = 1, nstep
+               eps = steps(istep)
+               moved = mol
+               moved%xyz = mol%xyz + eps*delta
+               call geometry_energies(moved, ep)
+               if (allocated(error)) return
+               moved%xyz = mol%xyz - eps*delta
+               call geometry_energies(moved, em)
+               if (allocated(error)) return
+               fd_evaluations = fd_evaluations + 2
+               do ic = ic0, size(corrections)
+                  dot = dots(direction, ic)
+                  fd = (ep(ic) - em(ic))/(2.0_wp*eps)
+                  max_error = max(max_error, abs(dot - fd)/max(1.0e-5_wp, abs(fd)))
+                  call check(error, dot, fd, thr=5.0e-5_wp*max(1.0e-5_wp, abs(fd)), &
+                     & more=trim(corrections(ic))//" model nuclear/host gradient")
+                  if (allocated(error)) return
+               end do
+            end do
          end do
       end do
       write (*, "(a,i0,a,i0,a,es12.4)") "  3D model gradient FD grid=", kind, " host=", mode, " max scaled error=", max_error
@@ -1389,14 +1405,39 @@ contains
 
    contains
 
-      subroutine geometry_energy(active, energy)
+      subroutine set_direction(index)
+         integer, intent(in) :: index
+         if (index == 1) then
+            delta(:, 1) = [0.13_wp, -0.21_wp, 0.17_wp]
+            delta(:, 2) = [-0.19_wp, 0.11_wp, -0.07_wp]
+            delta(:, 3) = [0.23_wp, 0.09_wp, -0.13_wp]
+         else
+            delta = spread(translation, 2, mol%nat)
+         end if
+      end subroutine set_direction
+
+      subroutine geometry_energies(active, energies)
          type(structure_type), intent(in) :: active
-         real(wp), intent(out) :: energy
+         real(wp), intent(out) :: energies(:)
+         type(model_moz_3d_thermodynamics_type) :: thermo
+         real(wp) :: selected
+         integer :: k
+
          call model%update(active, err)
          call check_moist_error(error, err)
          if (allocated(error)) return
-         call current_energy(active, energy)
-      end subroutine geometry_energy
+         call current_energy(active, selected)
+         if (allocated(error)) return
+         call model%thermodynamics(thermo, err)
+         do k = ic0, size(corrections)
+            if (allocated(err)) exit
+            call thermo%corrected_energy(corrections(k), energies(k), err)
+         end do
+         call check_moist_error(error, err)
+         if (allocated(error)) return
+         call check(error, selected, energies(size(corrections)), thr=1.0e-12_wp, &
+            & more="reported energy differs from the selected correction")
+      end subroutine geometry_energies
 
       subroutine current_energy(active, energy)
          type(structure_type), intent(in) :: active
