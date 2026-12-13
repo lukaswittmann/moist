@@ -175,7 +175,33 @@ contains
       worst = max(worst, maxval(abs(zeta - other([1, 3, 2], [1, 3, 2]))))
       call check(error, worst, 0.0_wp, thr=2.0e-12_wp, &
          & more="DRISM changed under a rigid motion or hydrogen exchange")
+      if (allocated(error)) return
+      call collinear_rotation(error)
    end subroutine rotation
+
+   !> A two-site dipole has no transverse factors in any orientation.
+   subroutine collinear_rotation(error)
+      type(error_type), allocatable, intent(out) :: error
+      type(moist_error), allocatable :: err
+      class(bulk_theory_type), allocatable :: theory
+      real(wp), parameter :: charges(2) = [-0.2_wp, 0.2_wp]
+      real(wp) :: coords(3, 2), zeta(2, 2), scaled(2, 2), reference(2, 2), axis(3)
+      integer :: i
+
+      do i = 0, 64
+         axis = [cos(1.374_wp*i)*sin(0.547_wp*i), sin(1.374_wp*i)*sin(0.547_wp*i), cos(0.547_wp*i)]
+         coords(:, 1) = -1.2_wp*axis
+         coords(:, 2) = 1.2_wp*axis
+         call new_bulk_theory(theory, "DRISM", coords, charges, 0.005_wp, 1000.0_wp, 40.0_wp, 0.0_wp, err)
+         call check_moist_error(error, err)
+         if (allocated(error)) return
+         call theory%correction_at(1.0_wp, zeta, scaled)
+         if (i == 0) reference = zeta
+         call check(error, maxval(abs(zeta - reference)), 0.0_wp, thr=1.0e-12_wp*maxval(abs(reference)), &
+            & more="rotating a collinear solvent changed the DRISM correction")
+         if (allocated(error)) return
+      end do
+   end subroutine collinear_rotation
 
    !> Dielectric screening independently fixes the low-k charge coefficient
    subroutine dielectric_limits(error)

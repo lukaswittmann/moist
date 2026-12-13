@@ -46,6 +46,7 @@ contains
       type(error_type), allocatable, intent(out) :: error
       real(wp) :: centre(3), dipole(3), ez(3), ex(3), ey(3), transverse(3)
       real(wp) :: qabs, mu, y, radius2, best_radius2
+      real(wp), parameter :: collinear_tol = 1.0e-12_wp
       real(wp), allocatable :: centred(:, :)
       integer :: i
 
@@ -102,7 +103,10 @@ contains
          end if
       end do
       allocate (self%coord(3, size(q)))
-      if (best_radius2 <= epsilon(1.0_wp)**2*max(1.0_wp, maxval(abs(centred))**2)) then
+      ! Remove residual axial roundoff before normalizing a nearly collinear frame.
+      ex = ex - dot_product(ex, ez)*ez
+      best_radius2 = sum(ex**2)
+      if (best_radius2 <= collinear_tol**2*maxval(sum(centred**2, dim=1))) then
          ! A collinear molecule has no transverse factors
          self%coord(1:2, :) = 0.0_wp
       else

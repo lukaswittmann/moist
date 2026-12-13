@@ -1103,10 +1103,13 @@ contains
             direction = candidate - q
             lo = self%lower
             hi = self%upper
-            where (region == -1) hi = min(hi, -self%threshold)
-            where (region == 0) lo = max(lo, -self%threshold)
-            where (region == 0) hi = min(hi, self%threshold)
-            where (region == 1) lo = max(lo, self%threshold)
+            ! A zero penalty has no kink to constrain the fit or its adjoint.
+            if (self%charge_penalty > 0.0_wp) then
+               where (region == -1) hi = min(hi, -self%threshold)
+               where (region == 0) lo = max(lo, -self%threshold)
+               where (region == 0) hi = min(hi, self%threshold)
+               where (region == 1) lo = max(lo, self%threshold)
+            end if
             alpha = 1.0_wp
             hit = 0
             hit_code = 0

@@ -38,6 +38,7 @@ contains
          & new_unittest("multipole_fit_recovery", check_multipole_recovery), &
          & new_unittest("quadrupole_fit_recovery", check_quadrupole_recovery), &
          & new_unittest("active_constraint_adjoint_fd", check_active_adjoint), &
+         & new_unittest("zero_penalty_adjoint_fd", check_zero_penalty_adjoint), &
          & new_unittest("bounds_and_release_fit", check_bounds_fit), &
          & new_unittest("bound_and_kink_adjoint_fd", check_bound_adjoint), &
          & new_unittest("bad_upper_bounds", check_bad_upper_bounds, should_fail=.true.), &
@@ -561,6 +562,26 @@ contains
       ec%charge_penalty = 10.0_wp
       call adjoint_case(error, ec, 2)
    end subroutine check_active_adjoint
+
+   !> A threshold within rounding distance of the free charge has no kink at zero penalty.
+   subroutine check_zero_penalty_adjoint(error)
+      type(error_type), allocatable, intent(out) :: error
+      type(moist_error), allocatable :: err
+      type(ec_charges_type) :: ec
+      type(structure_type) :: mol
+      type(moist_math_grid_3d_cartesian_type) :: grid
+      real(wp), allocatable :: phi(:), free(:)
+
+      call set_shell(ec, 3, 1.0_wp, 1.0_wp)
+      ec%charge_penalty = 0.0_wp
+      call fixture(mol, grid)
+      call charge_field(mol, grid, [2.0_wp, -1.0_wp, -0.5_wp], phi)
+      call fit_values(ec, mol, grid, phi, free, err)
+      call check_moist_error(error, err)
+      if (allocated(error)) return
+      ec%charge_thresholds = [free(1) - 8.0_wp*spacing(free(1)), 10.0_wp, 10.0_wp]
+      call adjoint_case(error, ec, 1, pin=0)
+   end subroutine check_zero_penalty_adjoint
 
    !> Fit with active hard bounds, fixed charges and released starting constraints
    !>
