@@ -89,7 +89,8 @@ module test_moz_checkpoint
       & file_c = "moist-test-checkpoint-c.mbin", file_d = "moist-test-checkpoint-d.mbin", &
       & file_trip = "moist-test-checkpoint-trip.mbin", file_save = "moist-test-checkpoint-save.mbin", &
       & file_points = "moist-test-checkpoint-points.mbin", file_version = "moist-test-checkpoint-version.mbin", &
-      & file_dipoles = "moist-test-checkpoint-dipoles.mbin"
+      & file_dipoles = "moist-test-checkpoint-dipoles.mbin", &
+      & file_quadrupoles = "moist-test-checkpoint-quadrupoles.mbin"
    !> Files of the candidate test of moz_checkpoint_guess, apart from file_candidates' files
    character(len=*), parameter :: file_blowup_a = "moist-test-checkpoint-blowup-a.mbin", &
       & file_blowup_b = "moist-test-checkpoint-blowup-b.mbin", file_blowup_c = "moist-test-checkpoint-blowup-c.mbin"
@@ -598,14 +599,14 @@ contains
    subroutine check_tail_dipoles(error)
       !> Test error
       type(error_type), allocatable, intent(out) :: error
-      call tail_multipoles_case(error, 3)
+      call tail_multipoles_case(error, 3, file_dipoles)
    end subroutine check_tail_dipoles
 
    !> The same with atomic dipoles and second moments (9 rows)
    subroutine check_tail_quadrupoles(error)
       !> Test error
       type(error_type), allocatable, intent(out) :: error
-      call tail_multipoles_case(error, 9)
+      call tail_multipoles_case(error, 9, file_quadrupoles)
    end subroutine check_tail_quadrupoles
 
    !> A tail with atomic multipoles is known only with its multipoles and survives a file round trip
@@ -617,11 +618,13 @@ contains
    !>
    !> @param[out] error  test failure
    !> @param[in]  rows   3 (dipoles) or 9 (dipoles and second moments)
-   subroutine tail_multipoles_case(error, rows)
+   !> @param[in]  path   separate file for each parallel case
+   subroutine tail_multipoles_case(error, rows, path)
       !> Test error
       type(error_type), allocatable, intent(out) :: error
       !> Rows of the multipoles
       integer, intent(in) :: rows
+      character(len=*), intent(in) :: path
       type(moist_error), allocatable :: cleanup_error
       type(moist_error), allocatable :: err, warning
       type(memory_store_type) :: store
@@ -673,13 +676,13 @@ contains
       end if
 
       state%solute_multipoles = p_u
-      call new_file_checkpoint(fstore, file_dipoles)
+      call new_file_checkpoint(fstore, path)
       call fstore%save(state, err)
       call check_moist_error(error, err)
       if (allocated(error)) return
       fstore%header = header_of(state)
       call fstore%load(loaded, found, source, warning)
-      call delete_file(file_dipoles, cleanup_error)
+      call delete_file(path, cleanup_error)
       if (allocated(cleanup_error)) call check_moist_error(error, cleanup_error)
       if (allocated(error)) return
       call check(error, found .and. .not. allocated(warning), more="saved multipole state not found")

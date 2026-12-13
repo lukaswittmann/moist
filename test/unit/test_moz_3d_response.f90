@@ -1122,13 +1122,14 @@ contains
             moved%xyz = grid%xyz + eps*dx
             moved%w = grid%w + eps*dw
             call solve_geometry(moved, g, d)
+            if (allocated(error)) return
             ep = seed*g + shift*d/beta
             moved%xyz = grid%xyz - eps*dx
             moved%w = grid%w - eps*dw
             call solve_geometry(moved, g, d)
+            if (allocated(error)) return
             em = seed*g + shift*d/beta
             deallocate (moved)
-            if (allocated(error)) return
             d = (ep - em)/(2.0_wp*eps)
             max_error = max(max_error, abs(dot - d)/max(1.0e-5_wp, abs(d)))
             call check(error, dot, d, thr=2.0e-6_wp*max(1.0e-5_wp, abs(d)), &
@@ -1349,6 +1350,7 @@ contains
                   if (allocated(error)) return
                end if
                if (direction == 1 .and. .not. compact) call current_energy(mol, e0)
+               if (allocated(error)) return
                call current_energy(mol, e1)
                if (allocated(error)) return
                call check(error, e0 == e1, more="gradient changed cached energy")
@@ -1363,6 +1365,7 @@ contains
                   moved = mol
                   moved%xyz = mol%xyz + eps*delta
                   call geometry_energy(moved, ep)
+                  if (allocated(error)) return
                   moved%xyz = mol%xyz - eps*delta
                   call geometry_energy(moved, em)
                   if (allocated(error)) return
@@ -1390,8 +1393,9 @@ contains
          type(structure_type), intent(in) :: active
          real(wp), intent(out) :: energy
          call model%update(active, err)
-         if (.not. allocated(err)) call current_energy(active, energy)
          call check_moist_error(error, err)
+         if (allocated(error)) return
+         call current_energy(active, energy)
       end subroutine geometry_energy
 
       subroutine current_energy(active, energy)
@@ -1609,6 +1613,7 @@ contains
          call check(error, stats_pre%nkrylov < stats_plain%nkrylov, &
             & more="the molecular auxiliary preconditioner did not reduce Krylov steps")
       end if
+      if (allocated(error)) return
       write (*, "(a,4i6)") "  Newton/Krylov without and with cartesian-aux:", n_plain, stats_plain%nkrylov, &
          & n_pre, stats_pre%nkrylov
 
