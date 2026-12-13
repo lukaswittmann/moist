@@ -41,7 +41,7 @@ module moist_model_moz_solver
    !> Files keep every group; printed tables only the groups the selected solver runs
    type, extends(moist_model_parameters_type) :: moist_model_moz_solver_parameters_type
       !> Solver: PICARD, DIIS, JFNK or HYBRID
-      character(len=8) :: name = "JFNK"
+      character(len=16) :: name = "JFNK"
       !> Picard damping, also used while DIIS fills its history
       type(moist_model_moz_solver_picard_parameters_type) :: picard
       !> DIIS history and mixing

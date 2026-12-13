@@ -43,13 +43,13 @@ The inputs are the physical, unsplit pair potential ``u`` and physical
 spatial points. ``beta > 0`` is the inverse thermal energy in reciprocal
 units of ``u``; ``lambda`` scales the potential and lies in ``[0, 1]``.
 
-``new_closure(closure, name, error, nthreads)``
+``new_closure(closure, name, error, ctx)``
    Allocate the requested concrete closure. Unknown names leave the output
    unallocated and report an error. The PSE type exposes ``order``, which
-   must be 2, 3 or 4. ``nthreads`` sizes the closure's OpenMP teams; models
-   should pass ``ctx%get_num_threads()``. Absent or zero takes
-   ``omp_get_max_threads()`` at each call, a negative count is an error, and
-   sweeps below 65536 values run on one thread. ``closure%team_size(n)``
+   must be 2, 3 or 4. The optional run context ``ctx`` supplies the OpenMP
+   thread count and records citations for KH and PSE. Without a context,
+   the closure uses ``omp_get_max_threads()``. Sweeps below 65536 values
+   or inside an active parallel region run on one thread. ``closure%team_size(n)``
    returns the team size used for ``n`` values.
 
 ``closure%apply(u, t, beta, lambda, values, error)``

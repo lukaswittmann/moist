@@ -254,7 +254,8 @@ contains
       class(moist_model_moz_solver_type), allocatable :: solver
       type(moist_model_moz_solver_parameters_type) :: p
       type(moist_context_type), target :: ctx, pinned
-      character(len=8), parameter :: names(5) = [character(len=8) :: "Picard", "DIIS", " mdiis ", "jFnK", " hYbRiD "]
+      character(len=16), parameter :: names(6) = [character(len=16) :: &
+         & "Picard", "DIIS", " mdiis ", "jFnK", " hYbRiD ", "newton-krylov"]
       character(len=8), parameter :: rejected(3) = [character(len=8) :: "LBFGS", "GMRES", "unknown"]
       integer :: i
 
@@ -269,7 +270,7 @@ contains
             call check(error, solver%name() == "Picard" .and. solver%allows_postprocessing())
          case (2, 3)
             call check(error, solver%name() == "DIIS" .and. solver%allows_postprocessing())
-         case (4)
+         case (4, 6)
             call check(error, solver%name() == "JFNK" .and. .not. solver%allows_postprocessing())
          case (5)
             call check(error, solver%name() == "HYBRID" .and. solver%allows_postprocessing())
@@ -437,6 +438,7 @@ contains
 
       do i = 1, size(extensions)
          call p%init_defaults()
+         p%name = "newton-krylov"
          p%diis%step_limit = .false.
          p%jfnk%deflation_rmse = 2.5e-4_wp
          p%adjoint%restart = 6
@@ -450,7 +452,8 @@ contains
          if (stat == 0) close (unit, status="delete", iostat=stat)
          call check(error, stat, 0)
          if (allocated(error)) return
-         call check(error, .not. allocated(merr) .and. .not. p%diis%step_limit .and. &
+         call check(error, .not. allocated(merr) .and. p%name == "newton-krylov" .and. &
+            & .not. p%diis%step_limit .and. &
             & p%jfnk%deflation_rmse == 2.5e-4_wp .and. &
             & p%adjoint%restart == 6 .and. p%adjoint%max_krylov == 17, "Round trip "//extensions(i))
          if (allocated(error)) return
