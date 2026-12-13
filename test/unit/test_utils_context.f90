@@ -784,7 +784,7 @@ contains
       type(error_type), allocatable, intent(out) :: error
       type(moist_context_type) :: ctx
       integer :: iu, du, stat
-      logical :: main_routed, debug_routed, fallback_read, saw_log_row, log_row_unowned
+      logical :: main_routed, debug_routed, fallback_read, unnamed, saw_log_row, log_row_unowned
       logical :: silent, levels_honored, owned, named, closed, released, main_only, debug_only
       character(256) :: line
       character(*), parameter :: split_path = "test_context_split_debug.tmp"
@@ -795,6 +795,7 @@ contains
       call new_context(ctx, nthreads=0, verbosity=1, unit=iu, debug=.true.)
       main_routed = ctx%unit == iu
       debug_routed = ctx%debug_unit == iu
+      unnamed = .not. allocated(ctx%logfile)
       call ctx%debug_message("fallback debug")
       call ctx%print_settings()
       call ctx%delete()
@@ -823,6 +824,8 @@ contains
       call check(error, debug_routed, "debug stream falls back to the borrowed unit")
       if (allocated(error)) return
       call check(error, fallback_read, "borrowed unit stays open and receives fallback debug")
+      if (allocated(error)) return
+      call check(error, unnamed, "a borrowed unit names no owned log file")
       if (allocated(error)) return
       call check(error, saw_log_row, "settings render a log file row")
       if (allocated(error)) return

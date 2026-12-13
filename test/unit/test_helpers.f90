@@ -29,6 +29,7 @@
 !>   * `stage_model_point_charge_energy(error, model, qat, mol, coupling)`
 !>                                       - the same for a continuum model
 !>   * `get_test_cross(mol)` - five-carbon cross with concave seams
+!>   * `get_test_water(mol)` - water molecule in the xz plane, bohr
 !>   * `get_test_tetrahedron(mol)` - four carbons around a hollow, branched at the default gates
 !>   * `get_test_cube(half, mol)` - argon cube, slightly displaced, as in the cage scans
 !>   * `get_test_forward_pair(dz, mol)` - carbon and two oxygens whose branched
@@ -36,6 +37,8 @@
 !>   * `get_test_sibling_gate(mol)` - five atoms with rows behind partly open
 !>                                       closer rows of the same anchor
 !>   * `check_moist_error(error, err, context)` - moist error -> testdrive failure
+!>   * `expect_moist_error(error, err, expected)` - the expected refusal of a
+!>                                         `should_fail` test, or no error
 !>   * `expect_error(error, err, expected)` - the expected refusal of a `should_fail` test
 !>   * `fd2_scalar(fp, fm, h, df, error)` - 2-point central FD formula, fails on a
 !>                                         nonfinite derivative
@@ -144,6 +147,7 @@ module test_helpers
    public :: stage_point_charge_energy
    public :: stage_model_point_charge_energy
    public :: get_test_cross, get_test_tetrahedron, get_test_cube, nudge_structure, get_test_forward_pair, get_test_sibling_gate
+   public :: get_test_water
    public :: read_printout, printed_entry
    public :: fd2_scalar
    public :: fd2_offsets
@@ -156,6 +160,7 @@ module test_helpers
    public :: fd_compare
    public :: rel_deviation
    public :: check_moist_error, expect_error
+   public :: expect_moist_error
    public :: fill_legacy_radii
    public :: build_numbering_map
    public :: cavity_xi0
@@ -1002,6 +1007,16 @@ contains
 
    !* ------------------------- Geometry and numeric utilities ------------------------ *!
 
+   !> Water molecule in the xz plane, bohr
+   !>
+   !> @param[out] mol  water molecule
+   subroutine get_test_water(mol)
+      !> Water molecule
+      type(structure_type), intent(out) :: mol
+      call new(mol, [8, 1, 1], reshape([0.0_wp, 0.0_wp, 0.12_wp, 1.43_wp, 0.0_wp, -0.98_wp, &
+         & -1.43_wp, 0.0_wp, -0.98_wp], [3, 3]))
+   end subroutine get_test_water
+
    !> Five-carbon cross, converted to bohr
    !>
    !> @param[out] mol  Five-carbon cross structure, coordinates in bohr
@@ -1149,6 +1164,26 @@ contains
       end if
    end subroutine check_moist_error
 
+   !> Report the expected refusal of a `should_fail` test
+   !>
+   !> - Fails the test only when `err` carries `expected`; no error, or another
+   !>   message, leaves `error` unallocated, which shows as an unexpected pass
+   !> - Callers return without an error when their own setup fails, for the same reason
+   !>
+   !> @param[out] error     Test failure, allocated only for the expected refusal
+   !> @param[in]  err       Moist error of the refused call
+   !> @param[in]  expected  Part of the expected message
+   subroutine expect_moist_error(error, err, expected)
+      !> Test failure; allocated only for the expected refusal
+      type(error_type), allocatable, intent(out) :: error
+      !> Moist error of the refused call
+      type(moist_error_type), allocatable, intent(in) :: err
+      !> Part of the expected message
+      character(len=*), intent(in) :: expected
+
+      if (.not. allocated(err)) return
+      if (index(err%message, expected) > 0) call test_failed(error, trim(err%message))
+   end subroutine expect_moist_error
    !> Raise the test failure only when `err` names the expected refusal
    !>
    !> - for `should_fail=.true.` tests, where test-drive inverts the outcome: a

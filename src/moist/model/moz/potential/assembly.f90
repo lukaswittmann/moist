@@ -8,7 +8,26 @@ submodule(moist_model_moz_potential) moz_potential_assembly
    use moist_model_moz_potential_kernel_ng, only: require_split_alpha
    implicit none(type, external)
 
+   !> Last change stamp handed out to any potential
+   integer(int64) :: last_stamp = 0_int64
+
+   !> Largest accepted difference between the charge sum and the total charge, e
+   real(wp), parameter :: total_charge_tolerance = 1.0e-4_wp
+
+   !> Largest difference between the charge sum and the total charge that `neutralize` shifts away, e
+   real(wp), parameter :: neutralize_limit = 1.0e-3_wp
+
 contains
+
+   !> Next change stamp, unique across all potentials and threads
+   function next_stamp() result(stamp)
+      !> New stamp
+      integer(int64) :: stamp
+      !$omp atomic capture
+      last_stamp = last_stamp + 1_int64
+      stamp = last_stamp
+      !$omp end atomic
+   end function next_stamp
 
    module subroutine potential_add(self, term, error)
       class(moz_potential_type), intent(inout) :: self
@@ -146,6 +165,7 @@ contains
       if (allocated(error)) return
       self%split = ng_split
       self%split_alpha = alpha
+      self%generation_stamp = next_stamp()
    end subroutine potential_set_ng_split
 
    module subroutine potential_set_mixing(self, mixing, error)
@@ -155,6 +175,7 @@ contains
       call check_lj_mixing(mixing, error)
       if (allocated(error)) return
       self%mixing_rule = mixing
+      self%generation_stamp = next_stamp()
    end subroutine potential_set_mixing
 
    pure module function potential_ng_split(self) result(ng_split)
@@ -194,6 +215,12 @@ contains
       updated = self%nat > 0
    end function potential_is_updated
 
+   pure module function potential_generation(self) result(generation)
+      class(moz_potential_type), intent(in) :: self
+      integer(int64) :: generation
+      generation = self%generation_stamp
+   end function potential_generation
+
    module subroutine potential_sites(self, sites, error, coupling)
       class(moz_potential_type), intent(in) :: self
       type(potential_sites_type), intent(out) :: sites
@@ -201,8 +228,8 @@ contains
       class(coupling_type), intent(inout), target, optional :: coupling
       !> Scoped view of a host-data term and the unbound view handed to parameter terms
       type(coupling_view_type) :: view, unbound
-      real(wp), allocatable :: q_term(:)
-      integer :: i
+      real(wp), allocatable :: q_term(:), p_term(:, :)
+      integer :: i, a
       call self%require_updated(error)
       if (allocated(error)) return
       sites%natom = self%nat
@@ -220,10 +247,10 @@ contains
                   return
                end if
                call coupling_make_view(coupling, i, view)
-               call term%tail_charges(view, q_term, error)
+               call term%tail_multipoles(view, q_term, p_term, error)
                call coupling_close_view(coupling)
             else
-               call term%tail_charges(unbound, q_term, error)
+               call term%tail_multipoles(unbound, q_term, p_term, error)
             end if
             if (allocated(error)) return
             if (.not. allocated(q_term)) then
@@ -237,9 +264,81 @@ contains
             end if
             where (self%charge_owner == i) sites%q = q_term
             deallocate (q_term)
+            if (allocated(p_term)) then
+               if (size(p_term, 2) /= self%nat .or. (size(p_term, 1) /= 3 .and. size(p_term, 1) /= 9)) then
+                  call fatal_error(error, "Tail multipoles of potential term '"//trim(term%name())// &
+                     & "' must be (3 or 9, natom) of its side")
+                  return
+               end if
+               ! Rows: dipoles, then optional second moments; a side with both kinds of terms keeps 9 rows
+               if (.not. allocated(sites%p)) then
+                  allocate (sites%p(size(p_term, 1), self%nat), source=0.0_wp)
+               else if (size(sites%p, 1) < size(p_term, 1)) then
+                  call grow_rows(sites%p, size(p_term, 1))
+               end if
+               do a = 1, self%nat
+                  if (self%charge_owner(a) == i) then
+                     sites%p(:, a) = 0.0_wp
+                     sites%p(1:size(p_term, 1), a) = p_term(:, a)
+                  end if
+               end do
+               deallocate (p_term)
+            end if
          end associate
       end do
+      sites%q = sites%q - self%charge_shift
+      if (.not. host_charges(self)) return
+      if (abs(sum(sites%q) - self%mol%charge) > total_charge_tolerance) then
+         call charge_sum_error(sum(sites%q), self%mol%charge, error)
+      end if
    end subroutine potential_sites
+
+   module subroutine potential_check_total_charge(self, error)
+      class(moz_potential_type), intent(inout) :: self
+      type(error_type), allocatable, intent(out) :: error
+      type(potential_sites_type) :: sites
+      real(wp) :: total
+      call self%require_updated(error)
+      if (allocated(error)) return
+      if (host_charges(self)) return
+      call self%sites(sites, error)
+      if (allocated(error)) return
+      total = 0.0_wp
+      if (allocated(sites%q)) total = sum(sites%q)
+      if (abs(total - self%mol%charge) > total_charge_tolerance) then
+         call charge_sum_error(total, self%mol%charge, error)
+         call drop_update(self)
+      end if
+   end subroutine potential_check_total_charge
+
+   module subroutine potential_neutralize(self, shift, error)
+      class(moz_potential_type), intent(inout) :: self
+      real(wp), intent(out) :: shift
+      type(error_type), allocatable, intent(out) :: error
+      type(potential_sites_type) :: sites
+      real(wp) :: mismatch
+      shift = 0.0_wp
+      call self%require_updated(error)
+      if (allocated(error)) return
+      if (host_charges(self)) then
+         call fatal_error(error, "Charges from host data cannot be neutralized")
+         return
+      end if
+      self%charge_shift = 0.0_wp
+      call self%sites(sites, error)
+      if (allocated(error)) return
+      if (.not. allocated(sites%q)) return
+      mismatch = sum(sites%q) - self%mol%charge
+      ! Written so that a NaN sum fails too
+      if (.not. abs(mismatch) <= neutralize_limit) then
+         call charge_sum_error(sum(sites%q), self%mol%charge, error)
+         call drop_update(self)
+         return
+      end if
+      shift = mismatch/real(self%nat, wp)
+      self%charge_shift = shift
+      self%generation_stamp = next_stamp()
+   end subroutine potential_neutralize
 
    module subroutine potential_print_table(self, unit, error)
       class(moz_potential_type), intent(in) :: self
@@ -262,6 +361,7 @@ contains
          if (allocated(error)) return
          where (self%charge_owner == i) q = q_term
       end do
+      q = q - self%charge_shift
       write (unit, "(2a7, a12, 2x, a14, 2a16, 2x, a)") "N", "Sym", "qat", "q/Src         ", "sigma (bohr)", &
          & "eps (kcal/mol)", "Type/Src"
       do iat = 1, self%nat
@@ -317,7 +417,7 @@ contains
       end do
    end function potential_has_field
 
-   !> Drop the updated state, keeping the terms and settings
+   !> Drop the updated state, keeping the terms and settings; takes a fresh change stamp
    !>
    !> @param[in,out] self  potential
    subroutine drop_update(self)
@@ -326,7 +426,43 @@ contains
       self%nat = 0
       if (allocated(self%pair)) deallocate (self%pair)
       if (allocated(self%charge_owner)) deallocate (self%charge_owner)
+      self%charge_shift = 0.0_wp
+      self%generation_stamp = next_stamp()
    end subroutine drop_update
+
+   !> Whether a host-data term owns the charge of any atom
+   !>
+   !> @param[in] self  updated potential
+   pure function host_charges(self) result(host)
+      !> Updated potential
+      class(moz_potential_type), intent(in) :: self
+      !> Whether host data supplies charges
+      logical :: host
+      integer :: i
+      host = .false.
+      do i = 1, self%n_terms()
+         if (any(self%charge_owner == i)) host = host .or. self%slots(i)%term%is_host_fed()
+      end do
+   end function host_charges
+
+   !> Error for charges not summing to the total charge of the structure
+   !>
+   !> @param[in]  total   charge sum, e
+   !> @param[in]  charge  total charge of the structure, e
+   !> @param[out] error   mismatch message
+   subroutine charge_sum_error(total, charge, error)
+      !> Charge sum, e
+      real(wp), intent(in) :: total
+      !> Total charge of the structure, e
+      real(wp), intent(in) :: charge
+      !> Mismatch message
+      type(error_type), allocatable, intent(out) :: error
+      character(len=24) :: sum_text, charge_text
+      write (sum_text, "(f24.6)") total
+      write (charge_text, "(f24.6)") charge
+      call fatal_error(error, "Charges sum to "//trim(adjustl(sum_text))// &
+         & " e, but the total charge of the structure is "//trim(adjustl(charge_text))//" e")
+   end subroutine charge_sum_error
 
    !> Require nonempty updated term data, with `natom` LJ entries when present
    !>
@@ -413,7 +549,8 @@ contains
 
    !> Assign each atom the first term, in insertion order, with a charge for it
    !>
-   !> - Any charge term present: full atom coverage required, named error for uncovered atoms
+   !> - Any charge term present, even one covering no atom: full atom coverage required,
+   !>   named error for uncovered atoms
    !> - Whole-side grid field: no other charge supplier
    !>
    !> @param[in,out] self   potential with updated terms
@@ -441,7 +578,14 @@ contains
             & "add it before any other charge term")
          return
       end do
-      if (all(self%charge_owner == 0) .or. all(self%charge_owner > 0)) return
+      if (all(self%charge_owner > 0)) return
+      if (all(self%charge_owner == 0)) then
+         ! Without a charge term the side has no charges; a charge term must cover every atom
+         do i = 1, self%n_terms()
+            if (len_trim(self%slots(i)%term%charge_label()) > 0) exit
+         end do
+         if (i > self%n_terms()) return
+      end if
       missing = ""
       do iat = 1, mol%nat
          if (self%charge_owner(iat) > 0) cycle
@@ -451,5 +595,20 @@ contains
       end do
       call fatal_error(error, "No charges for atoms: "//missing)
    end subroutine merge_charges
+
+   !> Widen a multipole array to more rows, keeping its entries and zero-filling the new rows
+   !>
+   !> @param[in,out] p     multipoles (rows, natom)
+   !> @param[in]     rows  new number of rows
+   subroutine grow_rows(p, rows)
+      !> Multipoles
+      real(wp), allocatable, intent(inout) :: p(:, :)
+      !> New number of rows
+      integer, intent(in) :: rows
+      real(wp), allocatable :: wide(:, :)
+      allocate (wide(rows, size(p, 2)), source=0.0_wp)
+      wide(1:size(p, 1), :) = p
+      call move_alloc(wide, p)
+   end subroutine grow_rows
 
 end submodule moz_potential_assembly

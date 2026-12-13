@@ -71,7 +71,8 @@ contains
       end if
    end subroutine potential_compute_1d
 
-   module subroutine potential_compute_3d(self, grid, u_sr, ur_lr, uk_lr, error, solvent, coupling)
+   module subroutine potential_compute_3d(self, grid, u_sr, ur_lr, uk_lr, error, solvent, coupling, net_charge, &
+         & tail_alpha, tail_charges, solvent_charges, tail_multipoles)
       class(moz_potential_type), intent(in) :: self
       class(moist_math_grid_3d_type), intent(in) :: grid
       real(wp), allocatable, intent(out) :: u_sr(:, :)
@@ -80,14 +81,31 @@ contains
       type(error_type), allocatable, intent(out) :: error
       class(moz_potential_type), intent(in), optional :: solvent
       class(coupling_type), intent(inout), target, optional :: coupling
+      real(wp), intent(out), optional :: net_charge
+      real(wp), intent(out), optional :: tail_alpha
+      real(wp), allocatable, intent(out), optional :: tail_charges(:)
+      real(wp), allocatable, intent(out), optional :: solvent_charges(:)
+      real(wp), allocatable, intent(out), optional :: tail_multipoles(:, :)
       type(potential_sites_type) :: site_u, site_v
       real(wp), allocatable :: phi_u(:)
+      if (present(net_charge)) net_charge = 0.0_wp
+      if (present(tail_alpha)) tail_alpha = 0.0_wp
       if (.not. present(solvent)) then
          call fatal_error(error, "3D tables are solute-solvent tables; pass the solvent potential")
          return
       end if
       call resolve_sites(self, site_u, site_v, error, solvent, coupling)
       if (allocated(error)) return
+      if (present(net_charge)) then
+         if (allocated(site_u%q)) net_charge = sum(site_u%q)
+      end if
+      ! The tables put Ng tails on the solute charges when the split is on
+      if (self%split .and. allocated(site_u%q)) then
+         if (present(tail_alpha)) tail_alpha = self%split_alpha
+         if (present(tail_charges)) tail_charges = site_u%q
+         if (present(tail_multipoles) .and. allocated(site_u%p)) tail_multipoles = site_u%p
+      end if
+      if (present(solvent_charges) .and. allocated(site_v%q)) solvent_charges = site_v%q
       if (site_u%has_field) then
          call field_3d(self, grid, phi_u, error, coupling)
          if (allocated(error)) return
@@ -139,14 +157,19 @@ contains
       real(wp), intent(inout), optional :: gradient(:, :)
       type(volume_adjoint_type), intent(inout), optional :: grid_adjoint
       type(potential_sites_type) :: site_u, site_v
-      real(wp), allocatable :: w_phi(:), w_q(:)
+      real(wp), allocatable :: w_phi(:), w_q(:), w_p(:, :)
       call resolve_sites(self, site_u, site_v, error, solvent, coupling)
       if (allocated(error)) return
       call evaluate_table_3d_adjoint(grid, self%mol%xyz, site_u, site_v, self%mixing_rule, self%split, &
-         & self%split_alpha, w_sr, w_lr, w_k, w_phi, w_q, error, gradient, grid_adjoint)
+         & self%split_alpha, w_sr, w_lr, w_k, w_phi, w_q, error, gradient, grid_adjoint, w_p)
       if (allocated(error)) return
       if (.not. allocated(w_phi)) return
-      call accumulate_adjoint_3d(self, grid, coupling, w_phi, w_q, response, error, grid_adjoint, gradient)
+      ! Branch instead of passing an unallocated actual to the optional multipole adjoint
+      if (allocated(w_p)) then
+         call accumulate_adjoint_3d(self, grid, coupling, w_phi, w_q, response, error, grid_adjoint, gradient, w_p)
+      else
+         call accumulate_adjoint_3d(self, grid, coupling, w_phi, w_q, response, error, grid_adjoint, gradient)
+      end if
    end subroutine potential_compute_adjoint_3d
 
    !> Resolve the sites of both sides
@@ -363,7 +386,9 @@ contains
    !> @param[out]    error         term adjoint failure
    !> @param[in,out] grid_adjoint  optional volume adjoint accumulator; present when the geometry derivative is requested
    !> @param[in,out] gradient      optional explicit nuclear gradient, Hartree/bohr (3, natom)
-   subroutine accumulate_adjoint_3d(self, grid, coupling, w_phi, w_q, response, error, grid_adjoint, gradient)
+   !> @param[in]     w_p           optional adjoint of the merged tail multipoles (3 or 9, natom), masked to owners
+   !>                              like w_q
+   subroutine accumulate_adjoint_3d(self, grid, coupling, w_phi, w_q, response, error, grid_adjoint, gradient, w_p)
       !> Updated potential
       class(moz_potential_type), intent(inout) :: self
       !> Volume grid
@@ -382,25 +407,50 @@ contains
       type(volume_adjoint_type), intent(inout), optional :: grid_adjoint
       !> Optional explicit nuclear gradient, Hartree/bohr (3, natom)
       real(wp), intent(inout), optional :: gradient(:, :)
+      !> Optional adjoint of the merged tail multipoles (3 or 9, natom)
+      real(wp), intent(in), optional :: w_p(:, :)
       !> Scoped view of a host-data term and the unbound view handed to parameter terms
       type(coupling_view_type) :: view, unbound
-      real(wp), allocatable :: w_qinf(:)
+      real(wp), allocatable :: w_qinf(:), w_pinf(:, :)
       logical :: contributes
-      integer :: i
+      integer :: i, a
       call require_charge_adjoint(self, w_q, error)
       if (allocated(error)) return
+      if (present(w_p)) then
+         if (size(w_p, 2) /= self%nat .or. (size(w_p, 1) /= 3 .and. size(w_p, 1) /= 9)) then
+            call fatal_error(error, "Multipole adjoint does not match the atoms of the side")
+            return
+         end if
+      end if
       do i = 1, self%n_terms()
          associate (term => self%slots(i)%term)
             call term_charge_adjoint(self, i, w_q, w_qinf, contributes)
             if (.not. contributes) cycle
+            ! Multipole adjoint masked to the atoms of this term; unallocated means absent
+            if (present(w_p) .and. any(self%charge_owner == i)) then
+               allocate (w_pinf(size(w_p, 1), self%nat), source=0.0_wp)
+               do a = 1, self%nat
+                  if (self%charge_owner(a) == i) w_pinf(:, a) = w_p(:, a)
+               end do
+            end if
+            ! Branch instead of passing an unallocated actual to the optional multipole adjoint
             if (term%is_host_fed()) then
                call coupling_make_view(coupling, i, view)
-               call term%accumulate_adjoint(grid, view, w_phi, w_qinf, response, error, grid_adjoint, gradient)
+               if (allocated(w_pinf)) then
+                  call term%accumulate_adjoint(grid, view, w_phi, w_qinf, response, error, grid_adjoint, gradient, &
+                     & w_pinf)
+               else
+                  call term%accumulate_adjoint(grid, view, w_phi, w_qinf, response, error, grid_adjoint, gradient)
+               end if
                call coupling_close_view(coupling)
+            else if (allocated(w_pinf)) then
+               call term%accumulate_adjoint(grid, unbound, w_phi, w_qinf, response, error, grid_adjoint, gradient, &
+                  & w_pinf)
             else
                call term%accumulate_adjoint(grid, unbound, w_phi, w_qinf, response, error, grid_adjoint, gradient)
             end if
             deallocate (w_qinf)
+            if (allocated(w_pinf)) deallocate (w_pinf)
             if (allocated(error)) return
          end associate
       end do

@@ -208,7 +208,8 @@ contains
    !> @param[out]    error         wrong adjoint length or accumulation failure
    !> @param[in,out] grid_adjoint  optional volume adjoint accumulator, untouched
    !> @param[in,out] gradient      optional explicit nuclear gradient, Hartree/bohr (3, natom)
-   subroutine monopole_accumulate_adjoint_3d(self, grid, view, w_phi, w_qinf, response, error, grid_adjoint, gradient)
+   subroutine monopole_accumulate_adjoint_3d(self, grid, view, w_phi, w_qinf, response, error, grid_adjoint, gradient, &
+         & w_pinf)
       !> Built term
       class(monopole_type), intent(inout) :: self
       !> Volume grid
@@ -227,6 +228,8 @@ contains
       type(volume_adjoint_type), intent(inout), optional :: grid_adjoint
       !> Optional explicit nuclear gradient, Hartree/bohr (3, natom)
       real(wp), intent(inout), optional :: gradient(:, :)
+      !> Optional adjoint of the tail point multipoles, (3 or 9, natom); absent when the side has none
+      real(wp), intent(in), optional :: w_pinf(:, :)
       call push_charge_adjoint(self%natom, w_qinf, response, error)
    end subroutine monopole_accumulate_adjoint_3d
 
